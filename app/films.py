@@ -239,37 +239,38 @@ class Films:
     # ---------------------------------------------------------------- posters and ratings
     def info(self, films: list[dict]) -> dict:
         """Poster and rating for up to 30 films. Posters come from Plex's own movie catalogue (with your Plex
-        sign-in), ratings from Wikidata (IMDb / Rotten Tomatoes / Metacritic as recorded there). Both are remembered,
+        sign-in), ratings from Wikidata (Rotten Tomatoes and Metascore, as recorded there). Both are remembered,
         so each film is looked up once (ratings again after 30 days)."""
         out, need_rating, need_poster = {}, [], []
         for f in films[:30]:
             q = f.get("id", "")
             if not re.fullmatch(r"Q\d+", q):
                 continue
-            c = self._cache_get("info:" + q, 30 * 86400) or {}
+            c = self._cache_get("info2:" + q, 30 * 86400) or {}
             out[q] = c
-            if "rating" not in c:
+            if "ratings" not in c:
                 need_rating.append(q)
             if "poster" not in c:
                 need_poster.append(f)
         if need_rating:
             try:
                 vals = " ".join(f"wd:{q}" for q in need_rating)
-                best: dict[str, tuple] = {}
+                best: dict[str, dict] = {}   # film -> source -> (when, score): the newest score of each source
                 for r in _q(f'''SELECT ?film ?score ?by ?when WHERE {{
   VALUES ?film {{ {vals} }}
   ?film p:P444 ?st . ?st ps:P444 ?score ; pq:P447 ?by .
-  VALUES ?by {{ wd:Q37312 wd:Q105584 wd:Q150248 }}
+  VALUES ?by {{ wd:Q105584 wd:Q150248 }}
   OPTIONAL {{ ?st pq:P585 ?when }}
 }}'''):
-                    q, by = _qid(r["film"]), _qid(r["by"])
-                    src = {"Q37312": "IMDb", "Q105584": "Rotten Tomatoes", "Q150248": "Metacritic"}.get(by, "")
-                    rank, when = {"Q37312": 0, "Q105584": 1, "Q150248": 2}.get(by, 9), r.get("when", "")
-                    old = best.get(q)   # IMDb first, then Rotten Tomatoes, then Metacritic; the newest score of that source
-                    if old is None or rank < old[0] or (rank == old[0] and when > old[1]):
-                        best[q] = (rank, when, r.get("score", ""), src)
-                for q in need_rating:
-                    out[q]["rating"] = f"{best[q][2]} {best[q][3]}".strip() if q in best else ""
+                    q, by = _qid(r["film"]), {"Q105584": "rt", "Q150248": "mc"}.get(_qid(r["by"]))
+                    if not by:
+                        continue
+                    when, score = r.get("when", ""), r.get("score", "")
+                    old = best.setdefault(q, {}).get(by)
+                    if old is None or when > old[0]:
+                        best[q][by] = (when, score)
+                for q in need_rating:   # Rotten Tomatoes ("93%") and Metascore ("85/100"), whichever Wikidata has
+                    out[q]["ratings"] = {k: v[1] for k, v in best.get(q, {}).items()}
             except Exception as e:
                 log.info("Ratings: %s", e)
         for f in need_poster[:12]:   # a dozen per call at most; the rest on the next page view
@@ -277,8 +278,8 @@ class Films:
             if p is not None:        # None = couldn't ask (no Plex sign-in, network): try again another time
                 out[f["id"]]["poster"] = p
         for q, c in out.items():
-            if "rating" in c or "poster" in c:
-                self._cache_put("info:" + q, c)
+            if "ratings" in c or "poster" in c:
+                self._cache_put("info2:" + q, c)
         return out
 
     def _plex_poster(self, title: str, year: str):

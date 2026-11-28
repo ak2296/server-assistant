@@ -44,6 +44,10 @@
   .meta { color:var(--muted); font-size:13px; }
   .actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; align-items:center; }
   a { color:var(--accent); text-underline-offset:2px; } a:visited { color:var(--accent); } a:hover { color:#f2c14e; }
+  .cover.poster { width:100px; height:150px; border-radius:8px; }
+  .card .card.rel { background:var(--card2); }
+  .scores { display:flex; gap:6px; flex-wrap:wrap; margin-top:6px; }
+  .score { font-size:12px; padding:2px 8px; border-radius:999px; background:var(--card2); color:var(--text); }
   .filmrow { display:flex; gap:12px; padding:10px 0; border-top:1px solid var(--line); }
   .filmrow:first-child { border-top:0; }
   .filmrow .poster { width:54px; height:80px; flex-shrink:0; border-radius:6px; background:var(--bg); overflow:hidden; }
@@ -173,6 +177,7 @@
     .relgrid { display:grid; grid-template-columns:repeat(auto-fill, minmax(210px,1fr)); gap:14px; }
     .rel .row { flex-direction:column; gap:10px; }
     .rel .cover { width:100%; height:auto; aspect-ratio:1/1; }
+    .rel .cover.poster { aspect-ratio:2/3; }
     .rel.open { grid-column:span 2; }
     .poster.big { width:104px; height:156px; }
   }
@@ -671,28 +676,30 @@ function filmDirFetch(name, refresh) {
 }
 const filmInfo = {}, infoAsked = new Set();   // posters and ratings, fetched once for the films on screen
 let haveFor = "", myTitles = null;
-function filmRow(f, full) {
-  const y = f.year ? ` (${esc(f.year)})` : "";
+function filmRow(f, full) {   // a film as a card, like the music releases
   const d = JSON.stringify({film: f.id, title: f.title, year: f.year}).replace(/"/g, "&quot;");
-  const inf = filmInfo[f.id] || {};
+  const inf = filmInfo[f.id] || {}, rt = (inf.ratings || {}).rt, mc = (inf.ratings || {}).mc;
   if (!(f.id in filmInfo)) infoNeeded.push({id: f.id, title: f.title, year: f.year});
-  const pick = haveFor === f.id ? `<div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap">
-      <input type="text" id="haveIn" list="haveList" placeholder="Which movie in your library?" style="flex:1;min-width:160px">
+  const scores = [rt ? `<span class="score" title="Rotten Tomatoes">🍅 ${esc(rt)}</span>` : "",
+                  mc ? `<span class="score" title="Metascore">Metascore ${esc(String(mc).replace(/\s*\/\s*100$/, ""))}</span>` : ""].join("");
+  const pick = haveFor === f.id ? `<div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">
+      <input type="text" id="haveIn" list="haveList" placeholder="Which movie in your library?" style="flex:1;min-width:150px">
       <datalist id="haveList">${(myTitles || []).map(t => `<option value="${esc(t.title)}${t.year ? " (" + esc(t.year) + ")" : ""}">`).join("")}</datalist>
       <button class="small primary" type="button" data-f="${d}" onclick="filmHave(this)">Save</button>
       <button class="small" type="button" onclick="haveFor='';render()">Cancel</button></div>` : "";
-  return `<div class="filmrow">
-    <div class="poster">${inf.poster ? `<img src="${esc(inf.poster)}" alt="" loading="lazy" onerror="this.remove()">` : ""}</div>
-    <div style="min-width:0;flex:1">
-      <div style="color:var(--text)">${esc(f.title)}${y}${f.mark === "want" ? ' <span class="ok">· to get</span>' : ""}</div>
-      ${inf.rating ? `<div class="meta">★ ${esc(inf.rating)}</div>` : ""}
-      ${full ? `<div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap">
-        <button class="small primary" type="button" data-f="${d}" onclick="filmGet(this)">Download</button>
-        ${f.mark === "want" ? `<button class="small" type="button" data-f="${d}" onclick="filmMark(this, '')">Undo</button>`
-          : `<button class="small" type="button" data-f="${d}" onclick="filmMark(this, 'want')">Later</button>`}
-        <button class="small" type="button" data-f="${d}" onclick="haveStart(this)" title="It's in your library under another name">I have it</button>
-        <button class="small" type="button" data-f="${d}" onclick="filmMark(this, 'skip')">Skip</button></div>` : ""}
-      ${pick}</div></div>`;
+  return `<div class="card rel film"><div class="row">
+      <div class="cover poster" ${inf.poster ? `style="background-image:url('${esc(inf.poster)}')"` : ""}></div>
+      <div class="grow">
+        <div class="title">${esc(f.title)}</div>
+        <div class="meta">${esc(f.year || "")}${f.mark === "want" ? ' · <span class="ok">to get</span>' : ""}</div>
+        ${scores ? `<div class="scores">${scores}</div>` : ""}
+        ${full ? `<div class="actions">
+          <button class="small primary" type="button" data-f="${d}" onclick="filmGet(this)">Download</button>
+          ${f.mark === "want" ? `<button class="small" type="button" data-f="${d}" onclick="filmMark(this, '')">Undo</button>`
+            : `<button class="small" type="button" data-f="${d}" onclick="filmMark(this, 'want')">Later</button>`}
+          <button class="small" type="button" data-f="${d}" onclick="haveStart(this)" title="It's in your library under another name">I have it</button>
+          <button class="small" type="button" data-f="${d}" onclick="filmMark(this, 'skip')">Skip</button></div>` : ""}
+        ${pick}</div></div></div>`;
 }
 let infoNeeded = [];
 async function loadFilmInfo() {   // after a draw: ask for posters/ratings of films not asked about yet
@@ -750,27 +757,29 @@ async function filmsBox() {
   if (filmDir) h += `${countrySel}<div class="chips"><button class="chip on" onclick="filmDir='';render()">${esc(filmDir)} ✕</button></div>`;
   else h += `${countrySel}<input type="search" id="dirSearch" placeholder="Find a director" value="${esc(filmFilter)}" oninput="filmFilter=this.value;render()" style="margin-bottom:8px">
     ${filmAllDirs && toggle ? `<div style="margin:0 0 6px">${toggle}</div>` : ""}
-    <div class="chips" style="flex-wrap:wrap">${shown.map(x => `<button class="chip" data-n="${esc(x.name)}" onclick="filmDir=this.dataset.n;render()">${esc(x.name)} <span class="muted">${x.count}</span></button>`).join("")}</div>
+    <div class="chips" style="flex-wrap:wrap">${shown.map(x => `<button class="chip" data-n="${esc(x.name)}" onclick="filmDir=this.dataset.n;pages.dirfilms=0;render()">${esc(x.name)} <span class="muted">${x.count}</span></button>`).join("")}</div>
     ${toggle}
     ${!list.length ? `<div class="hint">${q ? "No director by that name" + (filmCountry ? " from " + esc(filmCountry) : "") : "No directors from " + esc(filmCountry)} in your movies.</div>` : ""}`;
+  let dirCards = "";
   if (filmDir) {
     const r = await filmDirFetch(filmDir);
     if (r.error) h += `<div class="hint fail" style="margin-top:10px">${esc(r.error)}</div>`;
     else if (!r.found) h += `<div class="hint" style="margin-top:10px">No films found for ${esc(filmDir)} on Wikidata.</div>`;
     else {
       const miss = r.missing.filter(f => f.mark !== "skip");
+      if (miss.length) dirCards = `<div class="stack relgrid" style="margin-top:12px">${pageOf("dirfilms", miss).map(f => filmRow(f, true)).join("")}</div>${pager("dirfilms", miss.length)}`;
       h += `<div style="margin-top:8px"><div class="hint">You have ${r.owned.length} of ${r.owned.length + r.missing.length} films${r.upcoming.length ? ` · ${r.upcoming.length} coming` : ""}
           · <a href="#" onclick="filmDirFetch(filmDir, true).then(render);return false">Look again</a></div>
-        ${miss.length ? miss.map(f => filmRow(f, true)).join("") : `<div class="hint" style="margin-top:6px">You have them all.</div>`}
+        ${miss.length ? "" : `<div class="hint" style="margin-top:6px">You have them all.</div>`}
         ${r.upcoming.length ? `<div class="hint" style="margin-top:8px">Coming: ${r.upcoming.map(f => esc(f.title) + (f.date ? " (" + esc(f.date) + ")" : "")).join(", ")}</div>` : ""}</div>`;
     }
   }
-  h += `</div>`;
+  h += `</div>${dirCards}`;
   const sp = d.series_progress;
-  h += `<h2>Series you have part of</h2><div class="card">${d.series.length ? pageOf("series", d.series, 10).map(x => `<details><summary style="cursor:pointer;padding:4px 0">${esc(x.name)} <span class="muted">· you have ${x.have} of ${x.total}</span></summary>${x.missing.map(f => filmRow(f, true)).join("")}</details>`).join("") + pager("series", d.series.length, 10)
+  h += `<h2>Series you have part of</h2><div class="card">${d.series.length ? pageOf("series", d.series, 10).map(x => `<details><summary style="cursor:pointer;padding:4px 0">${esc(x.name)} <span class="muted">· you have ${x.have} of ${x.total}</span></summary><div class="stack relgrid" style="margin:8px 0 12px">${x.missing.map(f => filmRow(f, true)).join("")}</div></details>`).join("") + pager("series", d.series.length, 10)
       : `<div class="hint">${sp.running ? "Checking your movies…" : d.series_checked ? "Nothing missing from the series you own." : "Not checked yet."}</div>`}
     <div class="hint" style="margin-top:6px">${d.series_checked ? "Checked " + esc(d.series_checked) + " · " : ""}${sp.running ? "checking…" : `<a href="#" onclick="api('/api/films/series/check',{method:'POST'}).then(()=>{toast('Checking your movies for series…');setTimeout(render,2000)});return false">Check now</a>`}</div></div>`;
-  if (d.wanted.length) h += `<h2>To get</h2><div class="card">${d.wanted.map(w => filmRow({id: w.film, title: w.title, year: w.year, mark: "want"}, true)).join("")}</div>`;
+  if (d.wanted.length) h += `<h2>To get</h2><div class="stack relgrid">${d.wanted.map(w => filmRow({id: w.film, title: w.title, year: w.year, mark: "want"}, true)).join("")}</div>`;
   return h;
 }
 async function renderSubs() {

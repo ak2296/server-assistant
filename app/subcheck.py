@@ -76,8 +76,8 @@ def fmt(ms: int) -> str:
 
 
 class SubCheck:
-    def __init__(self, db, data_dir: Path, cfg: dict):
-        self.db, self.cfg = db, cfg
+    def __init__(self, db, data_dir: Path, cfg: dict, plex=None):
+        self.db, self.cfg, self.plex = db, cfg, plex
         self.backup = Path(data_dir) / "subtitle-backups"
         self.progress = {"running": False, "done": 0, "total": 0, "last_run": "", "fixed": 0}
         self.stop = threading.Event()
@@ -189,6 +189,7 @@ class SubCheck:
                                          res["message"], res["fix"], time.strftime("%Y-%m-%d %H:%M")))
                         if res["status"] == "fixed":
                             self.progress["fixed"] += 1
+                        self._act(r, video, p, res, langs)
                     except OSError as e:
                         log.info("Subtitle check %s: %s", sub, e)
                 time.sleep(0.05)   # gentle on the disk
@@ -197,6 +198,31 @@ class SubCheck:
             log.exception("Subtitle check failed")
         finally:
             self.progress["running"] = False
+
+    def _act(self, row, video: Path, sub: Path, res: dict, langs: list[str]):
+        """Everything happens by itself: fix the timing when it's the frame-rate mix-up, put a subtitle for another
+        version aside (the search then finds a new one), and count a good one as there, so it isn't searched for."""
+        try:
+            if res["status"] == "problem" and res["fix"] == "speed":
+                self.fix_speed(str(sub))
+                res["status"] = "fixed"
+            elif res["status"] == "problem" and res["message"].startswith(("Probably for another version", "Stops early")):
+                self.put_aside(str(sub))
+                return
+        except (OSError, ValueError) as e:
+            log.info("Subtitle check %s: %s", sub, e)
+            return
+        lang = res["lang"]
+        if res["status"] in ("ok", "fixed") and lang in ("fa", "en") and (not langs or lang in langs):
+            cur = self.db.query("SELECT langs FROM movie_subs WHERE rating_key=?", (row["rating_key"],))
+            have = [x for x in (cur[0]["langs"] if cur else "").split(",") if x]
+            if lang not in have and {"fa": "fas", "en": "eng"}[lang] not in have:
+                self.db.execute("UPDATE movie_subs SET langs=? WHERE rating_key=?", (",".join(sorted(set(have + [lang]))), row["rating_key"]))
+                if self.plex:
+                    try:
+                        self.plex.scan_path(video.parent)   # so Plex shows it too
+                    except Exception:
+                        pass
 
     # ---------------------------------------------------------------- for the page
     def results(self) -> dict:

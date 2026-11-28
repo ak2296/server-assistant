@@ -42,7 +42,7 @@ class State:
         self.unseen = unseen.Unseen(self.plex, DATA)
         self.subdrop = subdrop.SubDrop(self.db, self.plex, DATA, self.cfg)
         self.films = films.Films(self.db, self.plex)
-        self.subcheck = subcheck.SubCheck(self.db, DATA, self.cfg)
+        self.subcheck = subcheck.SubCheck(self.db, DATA, self.cfg, self.plex)
         self.backup_busy = False
         self.tailnet = tailnet.Tailnet()
         self.ov, self.ov_at = {}, 0.0          # short-lived cache of the Plex overview
@@ -125,6 +125,7 @@ class State:
         self.subscan.plex = self.plex
         self.subdrop.plex = self.plex
         self.films.plex = self.plex
+        self.subcheck.plex = self.plex
         self.unseen.plex = self.plex
         self.qbit = self.make_downloader()
         self.qbit_error = self.dl_problem
@@ -183,8 +184,9 @@ def _subdrop_loop(st: State):
 
 
 def _subcheck_loop(st: State):
-    """Subtitles already next to your movies: checked 15 minutes after start, then every 12 hours (only new or changed files)."""
-    st.stop.wait(900)
+    """Subtitles already next to your movies: checked 5 minutes after start, then every 12 hours (only new or changed files).
+    All in the background: nothing to look at in the app."""
+    st.stop.wait(300)
     while not st.stop.is_set():
         st.subcheck.cfg = st.cfg
         if st.cfg["subtitles"].get("enabled", True):

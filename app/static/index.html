@@ -624,26 +624,6 @@ function dropCard(d) {
       ${waiting ? `<div class="hint" style="margin-top:10px"><b>Pick the movie</b> for these:</div>${waiting}` : ""}${movieList}
       ${recent}</div></div>`;
 }
-function checkCard(c) {
-  const pr = c.progress, base = p => p.split(/[\\/]/).slice(-2).join(" / ");
-  const btn = (r, action, label, primary) => `<button class="small ${primary ? "primary" : ""}" type="button" data-p="${esc(r.path)}" onclick="subFix(this.dataset.p, '${action}')">${label}</button>`;
-  const rows = pageOf("chk", c.problems).map(r => `<div class="filmrow" style="display:block">
-      <div style="color:var(--text);overflow-wrap:anywhere">${esc(base(r.path))}</div>
-      <div class="meta">${esc(r.message)}</div>
-      <div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap">
-        ${r.fix === "speed" ? btn(r, "speed", "Fix timing", true) : ""}${btn(r, "aside", "Find another", r.fix !== "speed")}${btn(r, "keep", "Keep it")}</div></div>`).join("");
-  return `<h2>Subtitles already in your movie folders</h2><div class="card">
-    <div class="hint" style="margin:0 0 6px">${pr.running ? `Checking ${pr.done}/${pr.total}…` : `${c.checked} files checked${pr.last_run ? " · " + esc(pr.last_run) : ""}`}
-      · ${c.fixed.length} fixed by the app · ${c.problems.length} need a look${pr.running ? "" : ` · <a href="#" onclick="api('/api/subcheck/run',{method:'POST'}).then(()=>{toast('Checking the subtitles next to your movies…');setTimeout(render,2000)});return false">Check now</a>`}</div>
-    ${rows || `<div class="hint">${c.checked ? "Nothing to fix." : "Not checked yet."}</div>`}${pager("chk", c.problems.length)}
-    ${c.fixed.length ? `<details style="margin-top:8px"><summary class="hint" style="cursor:pointer">Fixed by the app (${c.fixed.length})</summary>${c.fixed.slice(0, 60).map(r => `<div class="meta" style="margin-top:4px">✓ ${esc(base(r.path))}: ${esc(r.message)}</div>`).join("")}</details>` : ""}
-    <div class="hint" style="margin-top:6px">Originals of changed files are kept in the subtitle-backups folder.</div></div>`;
-}
-async function subFix(path, action) {
-  try { await api("/api/subcheck/fix", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({path, action})});
-        toast(action === "speed" ? "Timing fixed" : action === "aside" ? "Put aside: the app will look for another one" : "Kept"); render(); }
-  catch (e) { toast(e.message); }
-}
 function dropUpload() {
   const i = document.createElement("input"); i.type = "file"; i.multiple = true; i.accept = ".srt,.ass,.ssa,.vtt,.sub,.zip,.rar,.7z";
   i.onchange = async () => {
@@ -810,14 +790,13 @@ async function renderSubs() {
   const actRows = actTab === "done" ? done : notFound;
   if (my !== seq) return;
   const films = movieTab === "movies" ? await filmsBox() : "";
-  const chk = movieTab === "subs" ? await api("/api/subcheck").catch(() => null) : null;
-  const chkBox = chk ? checkCard(chk) : "";
+
   if (my !== seq) return;
   const tabs = `<div class="chips">${[["movies", "Movies"], ["subs", "Subtitles"]].map(([k, l]) => `<button class="chip ${movieTab === k ? "on" : ""}" onclick="movieTab='${k}';savePrefs();render()">${l}${k === "subs" && drop && drop.waiting.length ? " " + drop.waiting.length : ""}</button>`).join("")}</div>`;
   const ae = document.activeElement;  // don't redraw while typing or picking (the page refreshes every few seconds)
   if (ae && $("#view").contains(ae) && ["INPUT", "SELECT", "TEXTAREA"].includes(ae.tagName) && ae.id !== "dirSearch") return;
   const caret = ae && ae.id === "dirSearch" ? ae.selectionStart : null;
-  swap($("#view"), movieTab === "movies" ? tabs + (films || `<div class="empty">No movies found in Plex yet.</div>`) : `${tabs}${dropBox}${chkBox}${gapBox}<h2>Subtitle activity</h2><div class="chips">${[["done", "Downloaded", done.length], ["notfound", "Not found yet", notFound.length]].map(([k, l, n]) => `<button class="chip ${actTab === k ? "on" : ""}" onclick="actTab='${k}';pages.act=0;savePrefs();render()">${l} ${n}</button>`).join("")}</div>
+  swap($("#view"), movieTab === "movies" ? tabs + (films || `<div class="empty">No movies found in Plex yet.</div>`) : `${tabs}${dropBox}${gapBox}<h2>Subtitle activity</h2><div class="chips">${[["done", "Downloaded", done.length], ["notfound", "Not found yet", notFound.length]].map(([k, l, n]) => `<button class="chip ${actTab === k ? "on" : ""}" onclick="actTab='${k}';pages.act=0;savePrefs();render()">${l} ${n}</button>`).join("")}</div>
     <div class="stack">${actRows.length ? pageOf("act", actRows).map(r => `<div class="card log">
       <div class="${r.status === "downloaded" ? "ok" : r.status === "error" ? "fail" : ""}">${label[r.status] || esc(r.status)} · ${esc(r.language)}</div>
       <div class="path">${esc(r.video.split(/[\\/]/).pop())}</div><div class="meta">${esc(r.at.replace("T", " "))} ${esc(r.message)}</div></div>`).join("")

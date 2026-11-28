@@ -17,7 +17,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
-from . import backup, netfetch, tailnet, discovery, library, plex, plexlib, qbit, qbmanager, releases, safety, sorter, films, subdrop, subsources, subtitles, system, unseen
+from . import backup, netfetch, tailnet, discovery, library, plex, plexlib, qbit, qbmanager, releases, safety, sorter, films, subcheck, subdrop, subsources, subtitles, system, unseen
 from .config import DATA, ROOT, VERSION, load_config, save_config
 from .db import DB
 
@@ -42,6 +42,7 @@ class State:
         self.unseen = unseen.Unseen(self.plex, DATA)
         self.subdrop = subdrop.SubDrop(self.db, self.plex, DATA, self.cfg)
         self.films = films.Films(self.db, self.plex)
+        self.subcheck = subcheck.SubCheck(self.db, DATA, self.cfg)
         self.backup_busy = False
         self.tailnet = tailnet.Tailnet()
         self.ov, self.ov_at = {}, 0.0          # short-lived cache of the Plex overview
@@ -181,6 +182,16 @@ def _subdrop_loop(st: State):
         st.kick_drop.clear()
 
 
+def _subcheck_loop(st: State):
+    """Subtitles already next to your movies: checked 15 minutes after start, then every 12 hours (only new or changed files)."""
+    st.stop.wait(900)
+    while not st.stop.is_set():
+        st.subcheck.cfg = st.cfg
+        if st.cfg["subtitles"].get("enabled", True):
+            st.subcheck.run()
+        st.stop.wait(12 * 3600)
+
+
 def _films_loop(st: State):
     """Film series you own part of: checked in the background once a week (Wikidata), starting 10 minutes after start."""
     st.stop.wait(600)
@@ -276,7 +287,7 @@ def _downloader_loop(st: State):
 async def lifespan(app: FastAPI):
     global state
     state = State()
-    for fn in (_release_loop, _subs_loop, _subdrop_loop, _films_loop, _sorter_loop, _plex_library_loop, _auto_update_loop):
+    for fn in (_release_loop, _subs_loop, _subdrop_loop, _films_loop, _subcheck_loop, _sorter_loop, _plex_library_loop, _auto_update_loop):
         threading.Thread(target=fn, args=(state,), daemon=True).start()
     threading.Thread(target=state.monitor.run_forever, args=(state.stop,), daemon=True).start()
     threading.Thread(target=discovery.advertise, args=(int(state.cfg["server"]["port"]),), daemon=True).start()
@@ -514,6 +525,26 @@ def set_release_status(mbid: str, body: StatusBody):
     return {"ok": True}
 
 
+class HaveBody(BaseModel):
+    album: str
+
+
+@app.get("/api/artist/albums")
+def artist_albums(folder: str):
+    """The album folders of an artist in your library."""
+    return library.album_names(state.cfg["music"]["roots"], folder)
+
+
+@app.post("/api/releases/{mbid}/have")
+def release_have(mbid: str, body: HaveBody):
+    """You already have this release, as this album folder: it moves to "already have" and isn't offered again."""
+    cur = state.db.execute("UPDATE releases SET status='got' WHERE mbid=?", (mbid,))
+    if not cur.rowcount:
+        raise HTTPException(404, "not found")
+    state.db.execute("INSERT OR REPLACE INTO release_have (mbid, album) VALUES (?,?)", (mbid, body.album[:300]))
+    return {"ok": True}
+
+
 class ArtistBody(BaseModel):
     artist: str
 
@@ -714,6 +745,40 @@ def subdrop_discard(body: DropAssign):
     return {"ok": True}
 
 
+@app.get("/api/subcheck")
+def subcheck_results():
+    return state.subcheck.results()
+
+
+@app.post("/api/subcheck/run")
+def subcheck_run():
+    state.subcheck.cfg = state.cfg
+    threading.Thread(target=state.subcheck.run, daemon=True).start()
+    return {"ok": True}
+
+
+class SubFix(BaseModel):
+    path: str
+    action: str   # speed | aside | keep
+
+
+@app.post("/api/subcheck/fix")
+def subcheck_fix(body: SubFix):
+    try:
+        if body.action == "speed":
+            state.subcheck.fix_speed(body.path)
+        elif body.action == "aside":
+            state.subcheck.put_aside(body.path)
+            state.kick_subs.set()
+        elif body.action == "keep":
+            state.subcheck.keep(body.path)
+        else:
+            raise HTTPException(400, "Unknown action.")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
 @app.get("/api/films/directors")
 def films_directors():
     """Directors of the movies in Plex (most movies first), the films you marked to get, and the series check."""
@@ -722,9 +787,9 @@ def films_directors():
     except Exception as e:
         raise HTTPException(502, f"Couldn't read your movies from Plex: {_friendly(e)}")
     s = state.films.series(max_age=10 * 365 * 86400)
-    marks = state.films.marks()
+    marks, mine = state.films.marks(), state.films.have()
     for x in s.get("series", []):
-        x["missing"] = [dict(f, mark=marks.get(f["id"], "")) for f in x["missing"] if marks.get(f["id"]) != "skip"]
+        x["missing"] = [dict(f, mark=marks.get(f["id"], "")) for f in x["missing"] if marks.get(f["id"]) != "skip" and f["id"] not in mine]
     s["series"] = [x for x in s.get("series", []) if x["missing"]]
     countries = state.films.countries()
     if any(d["name"] not in countries for d in lib["directors"]) and not state.films.country_progress["running"]:
@@ -745,6 +810,30 @@ def films_director(name: str, refresh: bool = False):
 @app.post("/api/films/series/check")
 def films_series_check():
     threading.Thread(target=state.films.check_series, daemon=True).start()
+    return {"ok": True}
+
+
+@app.post("/api/films/info")
+def films_info(body: list[dict]):
+    """Posters and ratings for the films on screen."""
+    return state.films.info(body)
+
+
+@app.get("/api/films/titles")
+def films_titles():
+    return state.films.titles()
+
+
+class FilmHave(BaseModel):
+    film: str
+    plex: str = ""
+
+
+@app.post("/api/films/have")
+def films_have(body: FilmHave):
+    if not re.fullmatch(r"Q\d+", body.film):
+        raise HTTPException(400, "Unknown film.")
+    state.films.set_have(body.film, body.plex[:300])
     return {"ok": True}
 
 
@@ -895,8 +984,10 @@ def downloads_retry():
 
 
 @app.post("/api/downloads")
-async def add_download(links: str = Form(""), music: bool = Form(True), mbid: str = Form(""),
+async def add_download(links: str = Form(""), music: bool = Form(True), mbid: str = Form(""), kind: str = Form(""),
                        files: list[UploadFile] | None = File(None)):
+    if kind:   # "music" | "movie" | "other"
+        music = kind == "music"
     if not state.qbit:
         raise HTTPException(400, state.dl_problem or "The downloader is still getting ready. Wait a moment and try again.")
     link_list = [l.strip() for l in links.splitlines() if l.strip()]
@@ -907,7 +998,7 @@ async def add_download(links: str = Form(""), music: bool = Form(True), mbid: st
     if not link_list and not uploads:
         raise HTTPException(400, "Paste a link or choose a .torrent file")
     try:  # in a worker thread: fetching a .torrent link can take a while and must not freeze the dashboard
-        await asyncio.get_running_loop().run_in_executor(None, lambda: state.qbit.add(link_list, uploads, music=music))
+        await asyncio.get_running_loop().run_in_executor(None, lambda: state.qbit.add(link_list, uploads, music=music, movie=kind == "movie"))
     except Exception as e:
         raise HTTPException(502, _friendly(e))
     if mbid:
@@ -1031,7 +1122,7 @@ def get_settings():
                       "api_key": SECRET if sub.get("api_key") else "", "username": sub.get("username", ""),
                       "password": SECRET if sub.get("password") else ""},
         "qbittorrent": {"engine": q.get("engine", "builtin"), "enabled": bool(q.get("enabled")), "url": q["url"], "username": q.get("username", ""),
-                        "password": SECRET if q.get("password") else "", "save_path": q.get("save_path", ""),
+                        "password": SECRET if q.get("password") else "", "save_path": q.get("save_path", ""), "movie_path": q.get("movie_path", ""),
                         "upload_limit_kb": q.get("upload_limit_kb", 1)},
         "plex": {"url": p["url"], "token": SECRET if p.get("token") else "", "auto_token": not p.get("token") and state.plex.configured},
         "system": {"drives": c["system"]["drives"]},
@@ -1162,6 +1253,11 @@ def save_settings(body: SettingsBody):
         q["password"] = secret(t.get("password"), q.get("password", ""))
     if has(t, "save_path"):
         q["save_path"] = (t.get("save_path") or "").strip()
+    if has(t, "movie_path"):
+        mp = (t.get("movie_path") or "").strip().strip('"')
+        if mp and not Path(mp).is_dir():
+            raise HTTPException(400, f"The movie download folder doesn't exist: {mp}")
+        q["movie_path"] = mp
     if has(t, "upload_limit_kb"):
         q["upload_limit_kb"] = int(t.get("upload_limit_kb") or 0)
 
@@ -1223,7 +1319,7 @@ import zipfile
 
 UPDATE_KEEP_TOP = {"config.toml", "config.toml.bak", "subtitle_sources.json", "installed.flag", "server.log", "server.old.log",
                    "unseen_ignore.json", "unseen.json", "plex_folders.json", "torrents.json", "subtitle_inbox.json"}
-UPDATE_SKIP_TOP_DIRS = ("safety/", "qbittorrent/", "downloads/", "backups/", "tools/", "Subtitle inbox/")
+UPDATE_SKIP_TOP_DIRS = ("safety/", "qbittorrent/", "downloads/", "backups/", "tools/", "Subtitle inbox/", "subtitle-backups/")
 UPDATE_SKIP_DIRS = (".venv/", "__pycache__/", "android-source/", "desktop-app/", "installer/")
 
 

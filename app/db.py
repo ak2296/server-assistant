@@ -24,6 +24,20 @@ CREATE TABLE IF NOT EXISTS skipped_artists (
     artist      TEXT PRIMARY KEY,   -- library folder name; ignored until removed from this list
     at          TEXT
 );
+CREATE TABLE IF NOT EXISTS sub_checks (
+    path        TEXT PRIMARY KEY,   -- a subtitle file next to a movie
+    sig         TEXT,               -- size:mtime when checked; checked again only when it changes
+    video       TEXT,
+    lang        TEXT,
+    status      TEXT,               -- ok | fixed | problem
+    message     TEXT,
+    fix         TEXT,               -- a fix the person can apply: speed | ""
+    at          TEXT
+);
+CREATE TABLE IF NOT EXISTS release_have (
+    mbid        TEXT PRIMARY KEY,   -- a release you said you already have
+    album       TEXT                -- under this album folder
+);
 CREATE TABLE IF NOT EXISTS release_blocks (
     artist      TEXT,               -- library folder name
     title       TEXT,               -- a release you said belongs to a different, same-name artist
@@ -80,6 +94,10 @@ class DB:
                 self.conn.execute(f"ALTER TABLE releases ADD COLUMN {col} TEXT")
             except sqlite3.OperationalError:
                 pass
+        try:
+            self.conn.execute("ALTER TABLE movie_subs ADD COLUMN duration INTEGER")   # movie length in ms (from Plex)
+        except sqlite3.OperationalError:
+            pass
         self.conn.commit()
 
     def execute(self, sql, params=()):

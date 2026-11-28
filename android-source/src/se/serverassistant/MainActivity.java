@@ -114,6 +114,7 @@ public class MainActivity extends Activity {
     private boolean connecting;
 
     private void showConnecting(String message) {
+        offline = false;
         if (web != null) { web.destroy(); web = null; }
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -197,6 +198,47 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
+    private boolean offline;       // the "Can't reach your server" screen is showing
+    private boolean paused;
+    private long pausedAt;
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        paused = true;
+        pausedAt = System.currentTimeMillis();
+        watchId++;   // no server checks while the app is in the background (Android cuts its network then)
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (!paused) return;   // the first resume comes right after start-up
+        paused = false;
+        if (connecting) return;
+        if (offline) { startApp(); return; }   // coming back to the offline screen: try again by itself
+        if (web == null) return;
+        // back on the dashboard: check quietly that the server still answers; if not, reconnect by itself
+        final String b = base();
+        new Thread(new Runnable() {
+            public void run() {
+                boolean ok = false;
+                for (int i = 0; i < 3 && !ok; i++) {   // the network can take a few seconds to come back after the screen was off
+                    ok = Net.isServer(b, 4000);
+                    if (!ok) try { Thread.sleep(1500); } catch (InterruptedException e) { return; }
+                }
+                final boolean fine = ok;
+                ui.post(new Runnable() {
+                    public void run() {
+                        if (paused) return;
+                        if (fine) startWatch();
+                        else startApp();   // home first, then the private network, before ever showing "Try again"
+                    }
+                });
+            }
+        }).start();
+    }
+
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
@@ -217,6 +259,7 @@ public class MainActivity extends Activity {
 
     private void showSetup(String message) {
         connecting = false;
+        offline = false;
         if (web != null) { web.destroy(); web = null; }
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(BG);
@@ -419,6 +462,7 @@ public class MainActivity extends Activity {
 
     private void showDashboard(String hash) {
         connecting = false;
+        offline = false;
         if (!awayActive && server() != null) {   // at home: remember the server's name on the private network for later
             final String home = server();
             new Thread(new Runnable() {
@@ -528,6 +572,7 @@ public class MainActivity extends Activity {
     private void showOffline(String reason) {
         watchId++;
         connecting = false;
+        offline = true;
         doneLoading();
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);

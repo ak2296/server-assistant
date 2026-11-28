@@ -297,7 +297,7 @@ class Plex:
                         if st.get("streamType") == 3:
                             langs.add((st.get("languageCode") or st.get("language") or "?").lower())
             out.append({"key": str(m["ratingKey"]), "title": m.get("title", ""), "year": m.get("year") or "",
-                        "path": path, "langs": sorted(langs)})
+                        "path": path, "langs": sorted(langs), "duration": int(detail.get("duration") or m.get("duration") or 0)})
             time.sleep(0.02)  # be gentle with Plex
         return out
 

@@ -38,8 +38,8 @@ class SubScan:
             items = self.plex.movie_streams(cb, self.stop)
             keep = {i["key"] for i in items}
             for it in items:
-                self.db.execute("INSERT OR REPLACE INTO movie_subs (rating_key, title, year, path, langs, checked_at) VALUES (?,?,?,?,?,?)",
-                                (it["key"], it["title"], str(it["year"]), it["path"], ",".join(it["langs"]), now()))
+                self.db.execute("INSERT OR REPLACE INTO movie_subs (rating_key, title, year, path, langs, checked_at, duration) VALUES (?,?,?,?,?,?,?)",
+                                (it["key"], it["title"], str(it["year"]), it["path"], ",".join(it["langs"]), now(), it.get("duration", 0)))
             for r in self.db.query("SELECT rating_key FROM movie_subs"):
                 if r["rating_key"] not in keep and items:
                     self.db.execute("DELETE FROM movie_subs WHERE rating_key=?", (r["rating_key"],))

@@ -17,6 +17,7 @@ class QBit:
         self.username, self.password = q.get("username", ""), q.get("password", "")
         self.category = q["category"]
         self.save_path = q.get("save_path", "")
+        self.movie_path = q.get("movie_path", "")
         self.upload_limit = int(q.get("upload_limit_kb", 0)) * 1024
         self.tag = "server-assistant"
         self.s = requests.Session()
@@ -49,10 +50,15 @@ class QBit:
             pass  # already exists
 
     def add(self, links: list[str] | None = None, files: list[tuple[str, bytes]] | None = None,
-            music: bool = True):
+            music: bool = True, movie: bool = False):
         """music=True: saved in our category and auto-sorted when done.
-        music=False: plain download to qBittorrent's own default folder."""
+        movie=True: saved straight into the movie download folder.
+        otherwise: plain download to qBittorrent's own default folder."""
         data = {"tags": self.tag}
+        if movie:
+            music = False
+            if self.movie_path:
+                data["savepath"] = self.movie_path
         if self.upload_limit:
             data["upLimit"] = str(self.upload_limit)
         if music:

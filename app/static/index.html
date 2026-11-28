@@ -12,7 +12,7 @@
 <style>
   :root { --bg:#1f2326; --card:#282a2d; --card2:#33363a; --line:#3d4146; --text:#ececec; --muted:#a3a8ad; --accent:#e5a00d; --on-accent:#1b1300; --good:#6fcf97; --bad:#f26b4e; --blue:#6aa9dc; --rail:232px; }
   * { box-sizing:border-box; }
-  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; padding-bottom:108px; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; padding-bottom:84px; }
   header { padding:20px 16px 4px; display:flex; align-items:center; justify-content:space-between; gap:8px; }
   h1 { font-size:26px; margin:0; font-weight:700; }
   h2 { font-size:18px; margin:22px 2px 10px; font-weight:700; color:var(--text); }
@@ -44,6 +44,10 @@
   .meta { color:var(--muted); font-size:13px; }
   .actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; align-items:center; }
   a { color:var(--accent); text-underline-offset:2px; } a:visited { color:var(--accent); } a:hover { color:#f2c14e; }
+  .filmrow { display:flex; gap:12px; padding:10px 0; border-top:1px solid var(--line); }
+  .filmrow:first-child { border-top:0; }
+  .filmrow .poster { width:54px; height:80px; flex-shrink:0; border-radius:6px; background:var(--bg); overflow:hidden; }
+  .filmrow .poster img { width:100%; height:100%; object-fit:cover; display:block; }
   .actions a { color:var(--muted); font-size:13px; text-decoration:underline; padding:8px 4px; }
   .actions a:hover { color:var(--accent); }
   .empty { color:var(--muted); text-align:center; padding:34px 20px; }
@@ -131,7 +135,9 @@
   .overlay .sheet { background:var(--card); width:100%; max-width:640px; max-height:80vh; border-radius:18px 18px 0 0; padding:16px; display:flex; flex-direction:column; }
   .overlay .items { overflow:auto; flex:1; margin:8px 0; }
   .overlay .items button { display:block; width:100%; text-align:left; background:none; border-bottom:1px solid var(--line); border-radius:0; padding:12px 6px; overflow-wrap:anywhere; }
-  .ministatus { position:fixed; left:0; right:0; bottom:calc(70px + env(safe-area-inset-bottom)); z-index:5; text-align:center; font-size:12px; color:var(--muted); background:var(--card); padding:3px 8px; border-top:1px solid var(--line); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  /* status line at the top; on the Server page it stays in view as a bar while scrolling */
+  .ministatus { position:relative; z-index:6; text-align:center; font-size:12px; color:var(--muted); background:var(--card); padding:4px 8px calc(4px); padding-top:calc(4px + env(safe-area-inset-top)); border-bottom:1px solid var(--line); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  body.on-server .ministatus { position:sticky; top:0; }
   .toast { position:fixed; left:12px; right:12px; bottom:116px; background:var(--card2); border:1px solid var(--line); padding:12px 16px; border-radius:12px; font-size:14px; z-index:30; }
   /* navigation: bottom bar on phones, left rail on wide screens */
   nav { position:fixed; bottom:0; left:0; right:0; background:var(--card); border-top:1px solid var(--line); display:flex; padding:4px 4px calc(8px + env(safe-area-inset-bottom)); z-index:5; }
@@ -173,13 +179,13 @@
 </style>
 </head>
 <body>
+<div class="ministatus" id="miniStatus"></div>
 <header>
   <h1 id="heading">Server</h1>
   <div style="display:flex;gap:6px"><button class="small" id="actionBtn" hidden></button></div>
 </header>
 <div class="sub" id="sub"></div>
 <main id="view"></main>
-<div class="ministatus" id="miniStatus"></div>
 <div class="toast" id="toast" hidden></div>
 
 <nav aria-label="Main">
@@ -195,7 +201,7 @@
 
 <script>
 let showUnmatched = false;
-let tab = "server", musicFilter = "new", musicYear = "", musicMonth = "", musicKind = "album", openAdd = null, confirmStop = null;
+let tab = "server", musicFilter = "gap", musicYear = "", musicMonth = "", musicKind = "album", musicArtist = "", openAdd = null, confirmStop = null;
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const api = async (p, opt) => { let r; for (let i = 0; ; i++) { try { r = await fetch(p, opt); break; } catch (e) { if (i >= 2 || (opt && opt.method && opt.method !== "GET")) throw e; await new Promise(x => setTimeout(x, 600 * (i + 1))); } } const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.detail || r.statusText); return j; };
@@ -390,18 +396,19 @@ function railGo(id, dir) { const e = document.getElementById(id); if (e) e.scrol
 async function scanLib(key) { try { await api(`/api/plex/scan?section=${encodeURIComponent(key)}`, {method:"POST"}); toast("Scan started"); render(); } catch (e) { toast(e.message); } }
 
 /* ---------------- MUSIC ---------------- */
-function addBox(id, mbid = "", showType = false) {
+function addBox(id, mbid = "", showType = false, preset = "music") {
+  const kinds = [["music", "Music: move into my music library"], ["movie", "Movie: save in my movie folder"], ["other", "Other: leave in Downloads"]];
   return `<form class="addbox" onsubmit="submitAdd(event, '${mbid}')">
     <textarea name="links" placeholder="Paste magnet link(s) or .torrent URL(s), one per line"></textarea>
     <input type="file" name="files" accept=".torrent,application/x-bittorrent" multiple>
-    ${showType ? `<div class="hint" style="margin:8px 0 4px">When it finishes:</div><div class="toggle"><label class="chip on" id="tMusic"><input type="radio" name="music" value="true" checked hidden onchange="typeSel(this)">Move into my music library</label>
-      <label class="chip" id="tOther"><input type="radio" name="music" value="false" hidden onchange="typeSel(this)">Leave in Downloads folder</label></div>
-      ` : `<input type="hidden" name="music" value="true">`}
+    ${showType ? `<div class="hint" style="margin:8px 0 4px">What is it?</div><div class="toggle" style="flex-wrap:wrap">${kinds.map(([k, l]) =>
+        `<label class="chip ${k === preset ? "on" : ""}" data-k="${k}"><input type="radio" name="kind" value="${k}" ${k === preset ? "checked" : ""} hidden onchange="typeSel(this)">${l}</label>`).join("")}</div>`
+      : `<input type="hidden" name="kind" value="music">`}
     <div class="actions" style="margin-top:0"><button class="primary small" type="submit">Start download</button>
       ${id ? `<button class="small" type="button" onclick="openAdd=null;render()">Cancel</button>` : ""}</div>
   </form>`;
 }
-function typeSel(el) { $("#tMusic").classList.toggle("on", el.value === "true"); $("#tOther").classList.toggle("on", el.value === "false"); }
+function typeSel(el) { el.closest(".toggle").querySelectorAll(".chip").forEach(c => c.classList.toggle("on", c.dataset.k === el.value)); }
 async function submitAdd(ev, mbid) {
   ev.preventDefault();
   const fd = new FormData(ev.target);
@@ -423,7 +430,8 @@ function releaseCard(r) {
       <a href="#" onclick="skipArtist(this.dataset.a); return false" data-a="${esc(r.artist)}">Skip this artist</a>
       <a href="${esc(info)}" target="_blank" rel="noopener">Info</a>`;
   else if (r.status === "new" || r.status === "wanted" || r.status === "gap") actions = `<button class="primary small" onclick="openAdd='${r.mbid}';render()">Download</button>
-      ${r.status !== "wanted" ? `<button class="small" onclick="setStatus('${r.mbid}','wanted')">Later</button>` : `<button class="small" onclick="setStatus('${r.mbid}','got')">Got it</button>`}
+      ${r.status !== "wanted" ? `<button class="small" onclick="setStatus('${r.mbid}','wanted')">Later</button>` : ""}
+      <button class="small" data-a="${esc(r.artist)}" data-t="${esc(r.title)}" onclick="haveAlbum('${r.mbid}', this.dataset.a, this.dataset.t)" title="It's in your library under another name">I have it</button>
       <button class="small" onclick="setStatus('${r.mbid}','skipped')">Skip</button>
       <a href="#" onclick="skipArtist(this.dataset.a); return false" data-a="${esc(r.artist)}">Skip this artist</a>
       <a href="${esc(info)}" target="_blank" rel="noopener">Info</a>`;
@@ -437,6 +445,25 @@ function releaseCard(r) {
         <div class="meta">${esc(r.type)} · ${esc(r.date)}</div>
         <div class="actions">${actions}</div>
       </div></div>${openAdd === r.mbid ? addBox(r.mbid, r.mbid) : ""}</div>`;
+}
+/* "I have it": you say which album folder this release is, so it isn't offered again */
+async function haveAlbum(mbid, artist, title) {
+  document.getElementById("artistDlg")?.remove();
+  const d = document.createElement("div"); d.id = "artistDlg";
+  d.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:50;display:flex;align-items:flex-start;justify-content:center;padding:16px;overflow:auto";
+  d.innerHTML = `<div class="card" style="max-width:520px;width:100%"><div class="title" style="font-size:16px">Where is "${esc(title)}"?</div>
+    <div class="hint" style="margin-top:6px">Pick the album folder of ${esc(artist)} that is this release.</div><div id="haBody" class="stack" style="margin-top:10px">Looking…</div>
+    <div class="actions" style="margin-top:10px"><button class="small" onclick="document.getElementById('artistDlg').remove()">Cancel</button></div></div>`;
+  document.body.appendChild(d);
+  d.onclick = e => { if (e.target === d) d.remove(); };
+  let names = [];
+  try { names = await api(`/api/artist/albums?folder=${encodeURIComponent(artist)}`); } catch (e) { $("#haBody").textContent = e.message; return; }
+  $("#haBody").innerHTML = names.length ? names.map(n => `<button class="small" style="text-align:left" data-n="${esc(n)}">${esc(n)}</button>`).join("")
+    : `<div class="hint">No album folders found for ${esc(artist)}.</div>`;
+  $("#haBody").querySelectorAll("button").forEach(b => b.onclick = async () => {
+    try { await api(`/api/releases/${encodeURIComponent(mbid)}/have`, {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({album: b.dataset.n})});
+          d.remove(); toast(`Marked as "${b.dataset.n}"`); render(); } catch (e) { toast(e.message); }
+  });
 }
 /* Two artists can share a name. This lets you say which one the folder really is. */
 async function pickArtist(folder) {
@@ -493,7 +520,7 @@ async function renderMusic() {
   const amb = st.ambiguous_artists || [];
   if (amb.length) sub += `<br><span class="warn">${amb.length} artist${amb.length === 1 ? " shares its name" : "s share their names"} with others: </span>` + amb.map(a => `<a href="#" data-a="${esc(a)}" onclick="pickArtist(this.dataset.a); return false">${esc(a)}</a>`).join(", ");
   setSub(my, sub);
-  const chips = [["new", "New"], ["upcoming", "Upcoming"], ["wanted", "Later"], ["gap", "Missing albums"], ["skipped", "Skipped"]]
+  const chips = [["gap", "Missing albums"], ["new", "New"], ["upcoming", "Upcoming"], ["wanted", "Later"], ["skipped", "Skipped"]]
     .map(([k, l]) => `<button class="chip ${musicFilter === k ? "on" : ""}" onclick="musicFilter='${k}';openAdd=null;render()">${l}${(k === "new" || k === "gap" || k === "upcoming") && st.release_counts[k] ? " " + st.release_counts[k] : ""}</button>`).join("");
   const empty = {new:"No new releases right now.", wanted:"Nothing saved for later.", skipped:"Nothing skipped.", upcoming:"No announced albums from your artists yet.", gap:"No missing albums found. Turn this on in Settings → Music."}[musicFilter];
   const skippedBox = musicFilter === "skipped" && skippedArtists.length
@@ -504,6 +531,10 @@ async function renderMusic() {
   const nAlb = rows.filter(r => !isSingle(r)).length, nSng = rows.length - nAlb;
   const kindBar = `<div class="chips">${[["album", "Albums", nAlb], ["single", "Singles", nSng]].map(([k, l, n]) => `<button class="chip ${musicKind === k ? "on" : ""}" onclick="musicKind='${k}';savePrefs();render()">${l} ${n}</button>`).join("")}</div>`;
   rows = rows.filter(r => musicKind === "single" ? isSingle(r) : !isSingle(r));
+  const artists = [...new Set(rows.map(r => r.artist))].sort((x, y) => x.localeCompare(y));
+  if (musicArtist && !artists.includes(musicArtist)) artists.unshift(musicArtist);
+  const artistSel = artists.length > 1 || musicArtist ? `<select onchange="this.blur();musicArtist=this.value;savePrefs();render()" style="max-width:220px"><option value="">All artists</option>${artists.map(a => `<option ${a === musicArtist ? "selected" : ""}>${esc(a)}</option>`).join("")}</select>` : "";
+  if (musicArtist) rows = rows.filter(r => r.artist === musicArtist);
   // year / month filter, from the release dates in this list
   const years = [...new Set(rows.map(r => (r.date || "").slice(0, 4)).filter(y => /^\d{4}$/.test(y)))].sort().reverse();
   if (musicYear && !years.includes(musicYear)) years.unshift(musicYear);
@@ -511,10 +542,11 @@ async function renderMusic() {
   if (musicMonth && !months.includes(musicMonth)) months.push(musicMonth);
   const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
   const shown = rows.filter(r => (!musicYear || (r.date || "").startsWith(musicYear)) && (!musicYear || !musicMonth || (r.date || "").slice(5, 7) === musicMonth));
-  const dateBar = years.length > 0 ? `<div class="row" style="gap:8px;margin:0 0 10px;align-items:center">
-      <select onchange="this.blur();musicYear=this.value;musicMonth='';savePrefs();render()"><option value="">All years</option>${years.map(y => `<option ${y === musicYear ? "selected" : ""}>${y}</option>`).join("")}</select>
+  const dateBar = years.length > 0 || artistSel ? `<div class="row" style="gap:8px;margin:0 0 10px;align-items:center;flex-wrap:wrap">
+      ${artistSel}
+      ${years.length ? `<select onchange="this.blur();musicYear=this.value;musicMonth='';savePrefs();render()"><option value="">All years</option>${years.map(y => `<option ${y === musicYear ? "selected" : ""}>${y}</option>`).join("")}</select>` : ""}
       ${musicYear ? `<select onchange="this.blur();musicMonth=this.value;savePrefs();render()"><option value="">All months</option>${months.map(m => `<option value="${m}" ${m === musicMonth ? "selected" : ""}>${MONTHS[+m - 1] || m}</option>`).join("")}</select>` : ""}
-      ${musicYear ? `<span class="muted">${shown.length} of ${rows.length}</span>` : ""}</div>` : "";
+      ${musicYear || musicArtist ? `<span class="muted">${shown.length} shown</span>` : ""}</div>` : "";
   setView(my, `<div class="chips">${chips}</div>${musicFilter === "skipped" ? "" : kindBar}${dateBar}${skippedBox}<div class="stack relgrid">${shown.length ? shown.map(releaseCard).join("") : `<div class="empty">${rows.length ? "Nothing in this month." : empty}</div>`}</div>`);
 }
 
@@ -552,7 +584,7 @@ async function renderDownloads() {
     : `<div class="empty">Nothing sorted yet.</div>`}</div>`;
   // build the add form once, then only refresh the lists (so typing/picking a file isn't wiped)
   if (my !== seq) return;
-  if (!$("#dlRest")) _last.delete($("#view")), $("#view").innerHTML = (dl.enabled ? `<div class="card" id="addForm"><div class="title" style="font-size:15px">Add a download</div>${addBox("", "", true)}</div>` : "") + `<div id="dlRest"></div>`;
+  if (!$("#dlRest")) _last.delete($("#view")), $("#view").innerHTML = (dl.enabled ? `<div class="card" id="addForm"><div class="title" style="font-size:15px">Add a download</div>${addBox("", "", true, dlKind)}</div>` : "") + `<div id="dlRest"></div>`;
   swap($("#dlRest"), h);
   const n = ts.length; $("#dlCount").hidden = !n; $("#dlCount").textContent = n;
 }
@@ -592,6 +624,26 @@ function dropCard(d) {
       ${waiting ? `<div class="hint" style="margin-top:10px"><b>Pick the movie</b> for these:</div>${waiting}` : ""}${movieList}
       ${recent}</div></div>`;
 }
+function checkCard(c) {
+  const pr = c.progress, base = p => p.split(/[\\/]/).slice(-2).join(" / ");
+  const btn = (r, action, label, primary) => `<button class="small ${primary ? "primary" : ""}" type="button" data-p="${esc(r.path)}" onclick="subFix(this.dataset.p, '${action}')">${label}</button>`;
+  const rows = pageOf("chk", c.problems).map(r => `<div class="filmrow" style="display:block">
+      <div style="color:var(--text);overflow-wrap:anywhere">${esc(base(r.path))}</div>
+      <div class="meta">${esc(r.message)}</div>
+      <div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap">
+        ${r.fix === "speed" ? btn(r, "speed", "Fix timing", true) : ""}${btn(r, "aside", "Find another", r.fix !== "speed")}${btn(r, "keep", "Keep it")}</div></div>`).join("");
+  return `<h2>Subtitles already in your movie folders</h2><div class="card">
+    <div class="hint" style="margin:0 0 6px">${pr.running ? `Checking ${pr.done}/${pr.total}…` : `${c.checked} files checked${pr.last_run ? " · " + esc(pr.last_run) : ""}`}
+      · ${c.fixed.length} fixed by the app · ${c.problems.length} need a look${pr.running ? "" : ` · <a href="#" onclick="api('/api/subcheck/run',{method:'POST'}).then(()=>{toast('Checking the subtitles next to your movies…');setTimeout(render,2000)});return false">Check now</a>`}</div>
+    ${rows || `<div class="hint">${c.checked ? "Nothing to fix." : "Not checked yet."}</div>`}${pager("chk", c.problems.length)}
+    ${c.fixed.length ? `<details style="margin-top:8px"><summary class="hint" style="cursor:pointer">Fixed by the app (${c.fixed.length})</summary>${c.fixed.slice(0, 60).map(r => `<div class="meta" style="margin-top:4px">✓ ${esc(base(r.path))}: ${esc(r.message)}</div>`).join("")}</details>` : ""}
+    <div class="hint" style="margin-top:6px">Originals of changed files are kept in the subtitle-backups folder.</div></div>`;
+}
+async function subFix(path, action) {
+  try { await api("/api/subcheck/fix", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({path, action})});
+        toast(action === "speed" ? "Timing fixed" : action === "aside" ? "Put aside: the app will look for another one" : "Kept"); render(); }
+  catch (e) { toast(e.message); }
+}
 function dropUpload() {
   const i = document.createElement("input"); i.type = "file"; i.multiple = true; i.accept = ".srt,.ass,.ssa,.vtt,.sub,.zip,.rar,.7z";
   i.onchange = async () => {
@@ -630,22 +682,62 @@ function pager(key, total, per = PER_PAGE) {
     <button class="small" type="button" ${p >= n - 1 ? "disabled" : ""} onclick="pages['${key}']=${p + 1};render()">Next ›</button></div>`;
 }
 /* ---------------- MOVIES: directors and series ---------------- */
+let dlKind = "music";
 let filmDir = "", filmAllDirs = false, filmFilter = "", movieTab = "movies", actTab = "done", filmCountry = "";
 const dirCache = {};   // name -> promise of that director's films (looked up once, not on every refresh)
 function filmDirFetch(name, refresh) {
   if (refresh || !dirCache[name]) dirCache[name] = api(`/api/films/director?name=${encodeURIComponent(name)}${refresh ? "&refresh=1" : ""}`).catch(e => ({error: e.message}));
   return dirCache[name];
 }
+const filmInfo = {}, infoAsked = new Set();   // posters and ratings, fetched once for the films on screen
+let haveFor = "", myTitles = null;
 function filmRow(f, full) {
   const y = f.year ? ` (${esc(f.year)})` : "";
   const d = JSON.stringify({film: f.id, title: f.title, year: f.year}).replace(/"/g, "&quot;");
-  return `<div class="kv" style="padding:6px 0;gap:10px;align-items:center">
-    <span style="color:var(--text);overflow:hidden;text-overflow:ellipsis">${esc(f.title)}${y}${f.mark === "want" ? ' <span class="ok">· to get</span>' : ""}</span>
-    ${full ? `<span class="row" style="gap:6px;flex-shrink:0">
-      <button class="small primary" type="button" data-f="${d}" onclick="filmGet(this)">Download</button>
-      ${f.mark === "want" ? `<button class="small" type="button" data-f="${d}" onclick="filmMark(this, '')">Undo</button>`
-        : `<button class="small" type="button" data-f="${d}" onclick="filmMark(this, 'want')">Later</button>`}
-      <button class="small" type="button" data-f="${d}" onclick="filmMark(this, 'skip')">Skip</button></span>` : ""}</div>`;
+  const inf = filmInfo[f.id] || {};
+  if (!(f.id in filmInfo)) infoNeeded.push({id: f.id, title: f.title, year: f.year});
+  const pick = haveFor === f.id ? `<div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap">
+      <input type="text" id="haveIn" list="haveList" placeholder="Which movie in your library?" style="flex:1;min-width:160px">
+      <datalist id="haveList">${(myTitles || []).map(t => `<option value="${esc(t.title)}${t.year ? " (" + esc(t.year) + ")" : ""}">`).join("")}</datalist>
+      <button class="small primary" type="button" data-f="${d}" onclick="filmHave(this)">Save</button>
+      <button class="small" type="button" onclick="haveFor='';render()">Cancel</button></div>` : "";
+  return `<div class="filmrow">
+    <div class="poster">${inf.poster ? `<img src="${esc(inf.poster)}" alt="" loading="lazy" onerror="this.remove()">` : ""}</div>
+    <div style="min-width:0;flex:1">
+      <div style="color:var(--text)">${esc(f.title)}${y}${f.mark === "want" ? ' <span class="ok">· to get</span>' : ""}</div>
+      ${inf.rating ? `<div class="meta">★ ${esc(inf.rating)}</div>` : ""}
+      ${full ? `<div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap">
+        <button class="small primary" type="button" data-f="${d}" onclick="filmGet(this)">Download</button>
+        ${f.mark === "want" ? `<button class="small" type="button" data-f="${d}" onclick="filmMark(this, '')">Undo</button>`
+          : `<button class="small" type="button" data-f="${d}" onclick="filmMark(this, 'want')">Later</button>`}
+        <button class="small" type="button" data-f="${d}" onclick="haveStart(this)" title="It's in your library under another name">I have it</button>
+        <button class="small" type="button" data-f="${d}" onclick="filmMark(this, 'skip')">Skip</button></div>` : ""}
+      ${pick}</div></div>`;
+}
+let infoNeeded = [];
+async function loadFilmInfo() {   // after a draw: ask for posters/ratings of films not asked about yet
+  const ask = infoNeeded.filter(f => !infoAsked.has(f.id)).slice(0, 30);
+  infoNeeded = [];
+  if (!ask.length) return;
+  ask.forEach(f => infoAsked.add(f.id));
+  try { Object.assign(filmInfo, await api("/api/films/info", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(ask)})); }
+  catch (e) { return; }
+  ask.forEach(f => { if (!(f.id in filmInfo)) filmInfo[f.id] = {}; });
+  render();
+}
+async function haveStart(btn) {
+  const f = JSON.parse(btn.dataset.f);
+  if (!myTitles) { try { myTitles = await api("/api/films/titles"); } catch (e) { toast(e.message); return; } }
+  haveFor = f.film; render();
+  setTimeout(() => val("haveIn") && val("haveIn").focus(), 50);
+}
+async function filmHave(btn) {
+  const f = JSON.parse(btn.dataset.f), v = (val("haveIn").value || "").trim();
+  if (!v) { toast("Type or pick the movie from your library"); return; }
+  try { await api("/api/films/have", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({film: f.film, plex: v})});
+        document.activeElement && document.activeElement.blur(); haveFor = ""; if (filmDir) delete dirCache[filmDir];
+        toast(`Got it: ${f.title} is "${v}" in your library`); render(); }
+  catch (e) { toast(e.message); }
 }
 async function filmMark(btn, mark) {
   const f = JSON.parse(btn.dataset.f);
@@ -655,10 +747,12 @@ async function filmMark(btn, mark) {
 }
 function filmGet(btn) {  // no searching of torrent sites: the person brings the magnet link / .torrent
   const f = JSON.parse(btn.dataset.f);
-  selectTab("downloads"); render();
-  toast(`Paste the magnet link or choose the .torrent for ${f.title}${f.year ? " (" + f.year + ")" : ""}, then pick "Leave in Downloads folder"`);
+  dlKind = "movie"; selectTab("downloads"); render();
+  setTimeout(() => { dlKind = "music"; }, 3000);
+  toast(`Paste the magnet link or choose the .torrent for ${f.title}${f.year ? " (" + f.year + ")" : ""}: it goes to your movie download folder`);
 }
 async function filmsBox() {
+  infoNeeded = [];
   let d;
   try { d = await api("/api/films/directors"); } catch (e) { return `<h2>Directors</h2><div class="card"><div class="hint">${esc(e.message)}</div></div>`; }
   if (!d.directors.length) return "";
@@ -716,17 +810,20 @@ async function renderSubs() {
   const actRows = actTab === "done" ? done : notFound;
   if (my !== seq) return;
   const films = movieTab === "movies" ? await filmsBox() : "";
+  const chk = movieTab === "subs" ? await api("/api/subcheck").catch(() => null) : null;
+  const chkBox = chk ? checkCard(chk) : "";
   if (my !== seq) return;
   const tabs = `<div class="chips">${[["movies", "Movies"], ["subs", "Subtitles"]].map(([k, l]) => `<button class="chip ${movieTab === k ? "on" : ""}" onclick="movieTab='${k}';savePrefs();render()">${l}${k === "subs" && drop && drop.waiting.length ? " " + drop.waiting.length : ""}</button>`).join("")}</div>`;
   const ae = document.activeElement;  // don't redraw while typing or picking (the page refreshes every few seconds)
   if (ae && $("#view").contains(ae) && ["INPUT", "SELECT", "TEXTAREA"].includes(ae.tagName) && ae.id !== "dirSearch") return;
   const caret = ae && ae.id === "dirSearch" ? ae.selectionStart : null;
-  swap($("#view"), movieTab === "movies" ? tabs + (films || `<div class="empty">No movies found in Plex yet.</div>`) : `${tabs}${dropBox}${gapBox}<h2>Subtitle activity</h2><div class="chips">${[["done", "Downloaded", done.length], ["notfound", "Not found yet", notFound.length]].map(([k, l, n]) => `<button class="chip ${actTab === k ? "on" : ""}" onclick="actTab='${k}';pages.act=0;savePrefs();render()">${l} ${n}</button>`).join("")}</div>
+  swap($("#view"), movieTab === "movies" ? tabs + (films || `<div class="empty">No movies found in Plex yet.</div>`) : `${tabs}${dropBox}${chkBox}${gapBox}<h2>Subtitle activity</h2><div class="chips">${[["done", "Downloaded", done.length], ["notfound", "Not found yet", notFound.length]].map(([k, l, n]) => `<button class="chip ${actTab === k ? "on" : ""}" onclick="actTab='${k}';pages.act=0;savePrefs();render()">${l} ${n}</button>`).join("")}</div>
     <div class="stack">${actRows.length ? pageOf("act", actRows).map(r => `<div class="card log">
       <div class="${r.status === "downloaded" ? "ok" : r.status === "error" ? "fail" : ""}">${label[r.status] || esc(r.status)} · ${esc(r.language)}</div>
       <div class="path">${esc(r.video.split(/[\\/]/).pop())}</div><div class="meta">${esc(r.at.replace("T", " "))} ${esc(r.message)}</div></div>`).join("")
     : `<div class="empty">${actTab === "done" ? "No subtitles downloaded yet." : "Nothing waiting: every search found a subtitle."}</div>`}</div>${pager("act", actRows.length)}`);
   if (caret !== null && val("dirSearch")) { val("dirSearch").focus(); val("dirSearch").setSelectionRange(caret, caret); }
+  loadFilmInfo();
 }
 
 /* ---------------- SETTINGS ---------------- */
@@ -797,6 +894,8 @@ async function renderSettings() {
       <div class="hint" style="margin:0 0 12px">The app downloads qBittorrent once and runs it hidden. Nothing is installed into Windows and you set nothing up. Paste a magnet link or choose a .torrent file on the Downloads tab. Finished downloads stop sharing straight away.</div>
       <div class="field"><label class="l">Music downloads go to (empty = the app's own folder, then sorted into your library)</label><input type="text" id="qSave" value="${esc(q.save_path)}">
         <button class="small" type="button" style="margin-top:6px" onclick="openPicker('qSave', true)">Browse…</button></div>
+      <div class="field"><label class="l">Movie downloads go to (empty = the Downloads folder)</label><input type="text" id="qMovie" value="${esc(q.movie_path || "")}">
+        <button class="small" type="button" style="margin-top:6px" onclick="openPicker('qMovie', true)">Browse…</button></div>
       <div class="field"><label class="l">Upload cap while downloading (KB/s, 0 = none)</label><input type="text" id="qUp" value="${esc(q.upload_limit_kb)}" inputmode="numeric"></div>
       <details style="margin-top:10px"><summary class="hint" style="cursor:pointer">Use my own qBittorrent instead (optional)</summary>
       <label class="check"><input type="checkbox" id="qEnabled" ${q.enabled ? "checked" : ""}>Use my qBittorrent for downloads</label>
@@ -918,7 +1017,7 @@ async function saveSettings(ev) {
              exclude: [...document.querySelectorAll(".exc-music:not(:checked)")].map(x => x.value), shown: [...document.querySelectorAll(".exc-music")].map(x => x.value), lookback_days: val("lookback").value, catalog_gaps: val("catGaps").checked, sources: [...document.querySelectorAll(".msrc:checked")].map(x => x.value), release_types: [...document.querySelectorAll(".rtype:checked")].map(x => x.value) },
     movies: { mode: mode("movies"), custom: val("moviesFolders").value, exclude: [...document.querySelectorAll(".exc-movies:not(:checked)")].map(x => x.value), shown: [...document.querySelectorAll(".exc-movies")].map(x => x.value) },
     subtitles: { enabled: val("sEnabled").checked, languages: val("sLang").value, ...(val("sDrop") ? { drop_folder: val("sDrop").value } : {}) },
-    qbittorrent: { engine: val("qEnabled").checked ? "qbittorrent" : "builtin", enabled: val("qEnabled").checked, url: val("qUrl").value, username: val("qUser").value, password: val("qPass").value, save_path: val("qSave").value, upload_limit_kb: val("qUp").value },
+    qbittorrent: { engine: val("qEnabled").checked ? "qbittorrent" : "builtin", enabled: val("qEnabled").checked, url: val("qUrl").value, username: val("qUser").value, password: val("qPass").value, save_path: val("qSave").value, movie_path: val("qMovie").value, upload_limit_kb: val("qUp").value },
     updates: { auto: val("updAuto").checked },
     tailnet: { enabled: val("tnOn").checked, mode: document.querySelector("input[name=tnMode]:checked").value, name: val("tnName").value, authkey: val("tnKey").value, helper_url: val("tnUrl").value },
     backup: { enabled: val("bkOn").checked, folder: val("bkFolder").value, keep: val("bkKeep").value, every_days: 7 },
@@ -1080,19 +1179,21 @@ async function render() {
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => { selectTab(b.dataset.tab); window.scrollTo(0, 0); render(); });
 function selectTab(name) {
   tab = name; openAdd = null; confirmStop = null; _last.delete($("#view"));
+  document.body.classList.toggle("on-server", name === "server");
   const c = tabCache[name];  // show what we had last time straight away, then refresh behind it
   if (c && name !== "settings") { $("#heading").textContent = c.heading; $("#sub").innerHTML = c.sub; $("#view").innerHTML = c.view; }
-  else { $("#heading").textContent = ({server:"Server", music:"Music", downloads:"Downloads", subs:"Subtitles", settings:"Settings"})[name]; $("#sub").textContent = ""; $("#view").innerHTML = `<div class="empty">Loading…</div>`; }
+  else { $("#heading").textContent = ({server:"Server", music:"Music", downloads:"Downloads", subs:"Movies", settings:"Settings"})[name]; $("#sub").textContent = ""; $("#view").innerHTML = `<div class="empty">Loading…</div>`; }
   document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x.dataset.tab === name));
   history.replaceState(null, "", "#" + name);
 }
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 const start = location.hash.slice(1);
 /* what you had selected (music filter, carousel tab...) is remembered in this browser, also across app updates */
-function loadPrefs() { try { const p = JSON.parse(localStorage.getItem("sa.ui") || "{}"); if (p.musicFilter) musicFilter = p.musicFilter; if (p.recTab) recTab = p.recTab; if (p.histTab) histTab = p.histTab; if (p.musicYear) musicYear = p.musicYear; if (p.movieTab) movieTab = p.movieTab; if (p.musicKind) musicKind = p.musicKind; if (p.filmCountry) filmCountry = p.filmCountry; if (p.actTab) actTab = p.actTab; if (p.musicMonth) musicMonth = p.musicMonth; } catch (e) {} }
-function savePrefs() { try { localStorage.setItem("sa.ui", JSON.stringify({musicFilter, recTab, histTab, musicYear, musicMonth, movieTab, actTab, musicKind, filmCountry})); } catch (e) {} }
+function loadPrefs() { try { const p = JSON.parse(localStorage.getItem("sa.ui") || "{}"); if (p.musicFilter) musicFilter = p.musicFilter; if (p.recTab) recTab = p.recTab; if (p.histTab) histTab = p.histTab; if (!p.v2) musicFilter = "gap"; if (p.musicArtist) musicArtist = p.musicArtist; if (p.musicYear) musicYear = p.musicYear; if (p.movieTab) movieTab = p.movieTab; if (p.musicKind) musicKind = p.musicKind; if (p.filmCountry) filmCountry = p.filmCountry; if (p.actTab) actTab = p.actTab; if (p.musicMonth) musicMonth = p.musicMonth; } catch (e) {} }
+function savePrefs() { try { localStorage.setItem("sa.ui", JSON.stringify({v2: 1, musicFilter, recTab, histTab, musicYear, musicMonth, movieTab, actTab, musicKind, filmCountry, musicArtist})); } catch (e) {} }
 loadPrefs();
 if (["server", "music", "downloads", "subs", "settings"].includes(start)) selectTab(start);
+else document.body.classList.add("on-server");
 render();
 setInterval(() => { if (inflight || (tab === "music" && openAdd) || tab === "settings") return; render(); }, 5000);
 </script>

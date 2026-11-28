@@ -57,6 +57,16 @@ def owned_albums(library, artist_folder: str) -> set[str]:
     return titles
 
 
+def album_names(library, artist_folder: str) -> list[str]:
+    """Album folder names under an artist, in every root, for picking which one a release really is."""
+    names = set()
+    for root in _roots(library):
+        d = root / artist_folder
+        if d.is_dir():
+            names |= {p.name for p in d.iterdir() if p.is_dir()}
+    return sorted(names, key=str.lower)
+
+
 def find_artist_dir(library, artist: str) -> Path | None:
     """Existing artist folder matching a tag value (case/accents/'The' ignored), in any root."""
     target = normalize(artist)

@@ -34,6 +34,10 @@ CREATE TABLE IF NOT EXISTS film_cache (
     at    REAL,
     data  TEXT
 );
+CREATE TABLE IF NOT EXISTS film_have (
+    film  TEXT PRIMARY KEY,   -- Wikidata id: you told the app you have this film
+    plex  TEXT                -- under this title in your library
+);
 CREATE TABLE IF NOT EXISTS film_marks (
     film  TEXT PRIMARY KEY,   -- Wikidata id (Q...)
     mark  TEXT,               -- skip | want
@@ -216,6 +220,101 @@ class Films:
     def wanted(self) -> list[dict]:
         return self.db.query("SELECT film, title, year FROM film_marks WHERE mark='want' ORDER BY at DESC")
 
+    # ---------------------------------------------------------------- "I have it"
+    def have(self) -> dict:
+        return {r["film"]: r["plex"] for r in self.db.query("SELECT film, plex FROM film_have")}
+
+    def set_have(self, film: str, plex: str):
+        if plex:
+            self.db.execute("INSERT OR REPLACE INTO film_have (film, plex) VALUES (?,?)", (film, plex))
+            self.db.execute("DELETE FROM film_marks WHERE film=?", (film,))
+        else:
+            self.db.execute("DELETE FROM film_have WHERE film=?", (film,))
+
+    def titles(self) -> list[dict]:
+        """Your movies, for the "I have it" picker."""
+        out = sorted({(m["title"], m["year"]) for m in self.library()["movies"]}, key=lambda t: (t[0].lower(), t[1]))
+        return [{"title": t, "year": y} for t, y in out]
+
+    # ---------------------------------------------------------------- posters and ratings
+    def info(self, films: list[dict]) -> dict:
+        """Poster and rating for up to 30 films. Posters come from Plex's own movie catalogue (with your Plex
+        sign-in), ratings from Wikidata (IMDb / Rotten Tomatoes / Metacritic as recorded there). Both are remembered,
+        so each film is looked up once (ratings again after 30 days)."""
+        out, need_rating, need_poster = {}, [], []
+        for f in films[:30]:
+            q = f.get("id", "")
+            if not re.fullmatch(r"Q\d+", q):
+                continue
+            c = self._cache_get("info:" + q, 30 * 86400) or {}
+            out[q] = c
+            if "rating" not in c:
+                need_rating.append(q)
+            if "poster" not in c:
+                need_poster.append(f)
+        if need_rating:
+            try:
+                vals = " ".join(f"wd:{q}" for q in need_rating)
+                best: dict[str, tuple] = {}
+                for r in _q(f'''SELECT ?film ?score ?by ?when WHERE {{
+  VALUES ?film {{ {vals} }}
+  ?film p:P444 ?st . ?st ps:P444 ?score ; pq:P447 ?by .
+  VALUES ?by {{ wd:Q37312 wd:Q105584 wd:Q150248 }}
+  OPTIONAL {{ ?st pq:P585 ?when }}
+}}'''):
+                    q, by = _qid(r["film"]), _qid(r["by"])
+                    src = {"Q37312": "IMDb", "Q105584": "Rotten Tomatoes", "Q150248": "Metacritic"}.get(by, "")
+                    rank, when = {"Q37312": 0, "Q105584": 1, "Q150248": 2}.get(by, 9), r.get("when", "")
+                    old = best.get(q)   # IMDb first, then Rotten Tomatoes, then Metacritic; the newest score of that source
+                    if old is None or rank < old[0] or (rank == old[0] and when > old[1]):
+                        best[q] = (rank, when, r.get("score", ""), src)
+                for q in need_rating:
+                    out[q]["rating"] = f"{best[q][2]} {best[q][3]}".strip() if q in best else ""
+            except Exception as e:
+                log.info("Ratings: %s", e)
+        for f in need_poster[:12]:   # a dozen per call at most; the rest on the next page view
+            p = self._plex_poster(f.get("title", ""), str(f.get("year", "")))
+            if p is not None:        # None = couldn't ask (no Plex sign-in, network): try again another time
+                out[f["id"]]["poster"] = p
+        for q, c in out.items():
+            if "rating" in c or "poster" in c:
+                self._cache_put("info:" + q, c)
+        return out
+
+    def _plex_poster(self, title: str, year: str):
+        token = getattr(self.plex, "token", "")
+        if not token or not title:
+            return None
+        try:
+            r = requests.get("https://discover.provider.plex.tv/library/search",
+                             params={"query": title, "limit": 10, "searchTypes": "movies", "includeMetadata": 1,
+                                     "searchProviders": "discover"},
+                             headers={"X-Plex-Token": token, "Accept": "application/json",
+                                      "X-Plex-Client-Identifier": "server-assistant", "X-Plex-Product": "Server Assistant"},
+                             timeout=15)
+            r.raise_for_status()
+            found = []
+
+            def walk(x):   # the answer nests results a few levels deep; take every movie in it
+                if isinstance(x, dict):
+                    if x.get("type") == "movie" and x.get("title") and x.get("thumb"):
+                        found.append(x)
+                    for v in x.values():
+                        walk(v)
+                elif isinstance(x, list):
+                    for v in x:
+                        walk(v)
+            walk(r.json())
+            nt = norm(title)
+            for m in found:
+                if norm(m["title"]) == nt and (not year or not m.get("year") or abs(int(m["year"]) - int(year)) <= 1):
+                    t = m["thumb"]
+                    return t if t.startswith("http") else ""
+        except Exception as e:
+            log.info("Plex poster for %s: %s", title, e)
+            return None
+        return ""
+
     # ---------------------------------------------------------------- a director's films
     def _filmography(self, name: str) -> list[dict]:
         """All films directed by people with this name, grouped by person, from Wikidata."""
@@ -261,10 +360,11 @@ class Films:
             films = best
         today = time.strftime("%Y-%m-%d")
         marks = self.marks()
+        mine = self.have()
         owned, missing, upcoming = [], [], []
         for f in sorted(films, key=lambda f: f["date"] or "9999"):
             item = dict(f, mark=marks.get(f["id"], ""))
-            if has(f):
+            if f["id"] in mine or has(f):
                 owned.append(item)
             elif f["date"] and f["date"] > today:
                 upcoming.append(item)

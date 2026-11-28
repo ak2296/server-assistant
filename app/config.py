@@ -74,6 +74,7 @@ def load_config(path: str | Path | None = None) -> dict:
     q.setdefault("url", "http://localhost:8080")
     q.setdefault("category", "server-assistant")
     q.setdefault("upload_limit_kb", 1)
+    q.setdefault("movie_path", "")    # where movie downloads go (empty = the downloader's own folder)
 
     plex = cfg.setdefault("plex", {})
     plex.setdefault("url", "http://localhost:32400")

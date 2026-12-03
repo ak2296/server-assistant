@@ -110,7 +110,9 @@ def _candidates(db: DB, cfg: dict, folder: str, owned: set[str] | None = None) -
     pin = (db.query("SELECT mbid FROM artist_pins WHERE folder=?", (folder,)) or [{}])[0].get("mbid") or ""
     known = set(owned)   # titles that tell apart two artists with the same name: what you own + what MusicBrainz lists
 
-    if "musicbrainz" in sources or pin:
+    if pin == "none":
+        sources = [x for x in sources if x != "musicbrainz"]   # you said none of the MusicBrainz artists is yours
+    if ("musicbrainz" in sources or pin) and pin != "none":
         try:
             row = db.query("SELECT * FROM artists WHERE folder=?", (folder,))
             if pin:

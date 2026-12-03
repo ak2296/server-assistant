@@ -506,6 +506,9 @@ def list_releases(status: str = "new", when: str = ""):
     statuses = status.split(",")
     marks = ",".join("?" * len(statuses))
     rows = state.db.query(f"SELECT * FROM releases WHERE status IN ({marks}) ORDER BY date DESC, artist", statuses)
+    if "skipped" not in statuses:   # an artist you skipped never shows up in the other lists
+        skipped = {r["artist"] for r in state.db.query("SELECT artist FROM skipped_artists")}
+        rows = [r for r in rows if r["artist"] not in skipped]
     if when == "upcoming":
         rows = [r for r in rows if _is_future(r) and r["status"] == "new"]
         rows.sort(key=lambda r: r["date"])
@@ -573,11 +576,13 @@ class PinBody(BaseModel):
 def artist_pin(body: PinBody):
     """Remember which MusicBrainz artist a folder is. Their old (wrong) listings are cleared and the list is rebuilt."""
     state.db.execute("INSERT OR REPLACE INTO artist_pins (folder, mbid, at) VALUES (?,?,datetime('now'))", (body.folder, body.mbid))
-    state.db.execute("INSERT OR REPLACE INTO artists (folder, mbid, mb_name, last_check) VALUES (?,?,?,NULL)", (body.folder, body.mbid, ""))
+    state.db.execute("INSERT OR REPLACE INTO artists (folder, mbid, mb_name, last_check) VALUES (?,?,?,NULL)",
+                     (body.folder, "" if body.mbid == "none" else body.mbid, ""))
     # listings you had not acted on are rebuilt from the right artist; what you chose to download, skipped or already own stays.
     # The ones that came from Deezer/iTunes are remembered as "not this artist", so they can't come back after a later check
     # (unless the artist you picked has them on MusicBrainz too).
-    for r in state.db.query("SELECT title FROM releases WHERE artist=? AND status IN ('new','gap') AND COALESCE(src,'') <> 'musicbrainz'", (body.folder,)):
+    none = body.mbid == "none"   # "none of these": the folder's artist isn't on MusicBrainz; hide everything listed now
+    for r in state.db.query("SELECT title FROM releases WHERE artist=? AND status IN ('new','gap')" + ("" if none else " AND COALESCE(src,'') <> 'musicbrainz'"), (body.folder,)):
         state.db.execute("INSERT OR IGNORE INTO release_blocks (artist, title) VALUES (?,?)", (body.folder, r["title"]))
     state.db.execute("DELETE FROM releases WHERE artist=? AND status IN ('new','gap')", (body.folder,))
     state.kick_releases.set()
@@ -593,7 +598,7 @@ def skipped_artists():
 def skip_artist(body: ArtistBody):
     """Stop looking for releases from this artist until they are removed from the list."""
     state.db.execute("INSERT OR REPLACE INTO skipped_artists (artist, at) VALUES (?, datetime('now'))", (body.artist,))
-    state.db.execute("UPDATE releases SET status='skipped' WHERE artist=? AND status IN ('new','wanted')", (body.artist,))
+    state.db.execute("UPDATE releases SET status='skipped' WHERE artist=? AND status IN ('new','wanted','gap')", (body.artist,))
     return {"ok": True}
 
 

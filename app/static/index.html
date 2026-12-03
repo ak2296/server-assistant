@@ -365,9 +365,9 @@ async function renderServer() {
       <div class="hint" style="margin:0 0 8px">Video and audio files from the last ${uns.progress.days} days that are in your library folders but not in Plex. Plex scans only the folders you send, not the whole library.</div>
       <div class="actions" style="margin:0 0 8px"><button class="small primary" onclick="sendUnseen()">Ask Plex to scan all ${uns.folders.length} folders</button>
         <button class="small" onclick="api('/api/library/unseen/check',{method:'POST'}).then(()=>{toast('Checking…');setTimeout(render,3000)})">${uns.progress.running ? "Checking…" : "Check again"}</button></div>
-      ${uns.folders.slice(0, 40).map(g => `<div class="kv" style="padding:6px 0;gap:10px;align-items:flex-start"><span style="min-width:0"><span style="color:var(--text);overflow-wrap:anywhere">${esc(g.folder.split(/[\\/]/).slice(-2).join(" / "))}</span><br><span class="meta">${g.kind === "audio" ? "♪" : "▶"} ${g.files.length} file${g.files.length > 1 ? "s" : ""} · ${esc(g.files[0])}${g.files.length > 1 ? " …" : ""}</span></span>
+      ${pageOf("unseen", uns.folders).map(g => `<div class="kv" style="padding:6px 0;gap:10px;align-items:flex-start"><span style="min-width:0"><span style="color:var(--text);overflow-wrap:anywhere">${esc(g.folder.split(/[\\/]/).slice(-2).join(" / "))}</span><br><span class="meta">${g.kind === "audio" ? "♪" : "▶"} ${g.files.length} file${g.files.length > 1 ? "s" : ""} · ${esc(g.files[0])}${g.files.length > 1 ? " …" : ""}</span></span>
         <span style="white-space:nowrap"><button class="small" data-f="${esc(g.folder)}" onclick="sendUnseen(this.dataset.f)">Scan</button> <button class="small" data-f="${esc(g.folder)}" onclick="ignoreUnseen(this.dataset.f)" title="Never list this folder again">Hide</button></span></div>`).join("")}
-      ${uns.folders.length > 40 ? `<div class="hint">+${uns.folders.length - 40} more folders</div>` : ""}`, `${uns.count} file${uns.count === 1 ? "" : "s"}`, true);
+      ${pager("unseen", uns.folders.length)}`, `${uns.count} file${uns.count === 1 ? "" : "s"}`, true);
   }
   setView(my, h);
 }
@@ -487,7 +487,10 @@ async function pickArtist(folder) {
         <div class="meta">${[x.type, x.country, x.begin ? "since " + esc(x.begin) : ""].filter(Boolean).map(esc).join(" · ")}</div>
         <div class="meta">${x.owned ? `Made ${x.owned} album${x.owned === 1 ? "" : "s"} you already have.` : "None of your albums are theirs."}${x.recent.length ? " Recent: " + x.recent.map(esc).join(", ") + "." : ""}</div>
         <div class="actions"><button class="small primary" data-m="${esc(x.mbid)}" data-f="${esc(folder)}" onclick="pinArtist(this)">This one</button></div></div>`).join("")
-      : "MusicBrainz knows no artist with exactly this name. Use <b>Skip this artist</b> if the folder isn't a band.";
+        + `<div class="card" style="margin:8px 0;padding:10px"><div class="title" style="font-size:14px">None of these</div>
+            <div class="meta">Hide everything listed for "${esc(folder)}" now; later only releases that match albums you own are offered.</div>
+            <div class="actions"><button class="small" data-m="none" data-f="${esc(folder)}" onclick="pinArtist(this)">None of these</button></div></div>`
+      : `MusicBrainz knows no artist with exactly this name. <div class="actions"><button class="small" data-m="none" data-f="${esc(folder)}" onclick="pinArtist(this)">Hide what's listed for ${esc(folder)}</button></div> Or use <b>Skip this artist</b> if the folder isn't a band.`;
   } catch (e) { const b = document.getElementById("adBody"); if (b) b.textContent = e.message; }
 }
 async function pinArtist(btn) {
@@ -499,7 +502,7 @@ async function pinArtist(btn) {
 }
 async function skipArtist(name) {
   await api("/api/skipped-artists", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({artist:name})});
-  toast(`${name} skipped. Remove them under Music → Skipped to bring them back.`); render();
+  toast(`${name} skipped. Find them under Music → Skipped to bring them back.`); _last.delete($("#view")); render();
 }
 async function unskipArtist(name) {
   await api("/api/skipped-artists/" + encodeURIComponent(name), {method:"DELETE"});
@@ -529,8 +532,8 @@ async function renderMusic() {
     .map(([k, l]) => `<button class="chip ${musicFilter === k ? "on" : ""}" onclick="musicFilter='${k}';openAdd=null;render()">${l}${(k === "new" || k === "gap" || k === "upcoming") && st.release_counts[k] ? " " + st.release_counts[k] : ""}</button>`).join("");
   const empty = {new:"No new releases right now.", wanted:"Nothing saved for later.", skipped:"Nothing skipped.", upcoming:"No announced albums from your artists yet.", gap:"No missing albums found. Turn this on in Settings → Music."}[musicFilter];
   const skippedBox = musicFilter === "skipped" && skippedArtists.length
-    ? `<h2>Skipped artists</h2><div class="stack"><div class="card"><div class="hint" style="margin-bottom:6px">These artists are not checked for new releases.</div>${skippedArtists.map(a =>
-        `<div class="row" style="justify-content:space-between;gap:8px;padding:4px 0"><span>${esc(a)}</span><button class="small" data-a="${esc(a)}" onclick="unskipArtist(this.dataset.a)">Remove</button></div>`).join("")}</div></div><h2>Skipped releases</h2>` : "";
+    ? `<h2>Skipped artists</h2><div class="stack"><div class="card"><div class="hint" style="margin-bottom:6px">These artists are not checked for new releases.</div>${pageOf("skipart", skippedArtists).map(a =>
+        `<div class="row" style="justify-content:space-between;gap:8px;padding:4px 0"><span>${esc(a)}</span><button class="small" data-a="${esc(a)}" onclick="unskipArtist(this.dataset.a)">Remove</button></div>`).join("")}${pager("skipart", skippedArtists.length)}</div></div><h2>Skipped releases</h2>` : "";
   // albums and singles (EPs count as singles) in two tabs
   const isSingle = r => /^(single|ep)$/i.test(r.type || "");
   const nAlb = rows.filter(r => !isSingle(r)).length, nSng = rows.length - nAlb;
@@ -552,7 +555,7 @@ async function renderMusic() {
       ${years.length ? `<select onchange="this.blur();musicYear=this.value;musicMonth='';savePrefs();render()"><option value="">All years</option>${years.map(y => `<option ${y === musicYear ? "selected" : ""}>${y}</option>`).join("")}</select>` : ""}
       ${musicYear ? `<select onchange="this.blur();musicMonth=this.value;savePrefs();render()"><option value="">All months</option>${months.map(m => `<option value="${m}" ${m === musicMonth ? "selected" : ""}>${MONTHS[+m - 1] || m}</option>`).join("")}</select>` : ""}
       ${musicYear || musicArtist ? `<span class="muted">${shown.length} shown</span>` : ""}</div>` : "";
-  setView(my, `<div class="chips">${chips}</div>${musicFilter === "skipped" ? "" : kindBar}${dateBar}${skippedBox}<div class="stack relgrid">${shown.length ? shown.map(releaseCard).join("") : `<div class="empty">${rows.length ? "Nothing in this month." : empty}</div>`}</div>`);
+  setView(my, `<div class="chips">${chips}</div>${musicFilter === "skipped" ? "" : kindBar}${dateBar}${skippedBox}<div class="stack relgrid">${shown.length ? pageOf("rel" + musicFilter, shown).map(releaseCard).join("") : `<div class="empty">${rows.length ? "Nothing in this month." : empty}</div>`}</div>${pager("rel" + musicFilter, shown.length)}`);
 }
 
 /* ---------------- DOWNLOADS ---------------- */
@@ -583,10 +586,10 @@ async function renderDownloads() {
       <div class="meta" style="display:flex;justify-content:space-between;margin-top:4px;gap:8px">
         <span>${t.progress.toFixed(0)}%${t.size ? " of " + bytes(t.size) : ""} · ${esc(({metaDL:"finding the download", downloading:"downloading", checkingDL:"checking files", checkingResumeData:"checking files", uploading:"finishing", error:"error"})[t.state] || t.state)}${t.dlspeed ? " · ↓ " + rate(t.dlspeed) : ""}${t.eta && t.eta < 8640000 ? " · " + dur(t.eta) + " left" : ""}${t.music ? " · music" : ""}</span>
         <button class="small danger" onclick="cancelDl('${t.hash}')">Cancel</button></div></div>`).join("")}</div>`;
-  h += `<h2>Recently sorted</h2><div class="stack">${sorted.length ? sorted.map(r => `<div class="card log">
+  h += `<h2>Recently sorted</h2><div class="stack">${sorted.length ? pageOf("sorted", sorted).map(r => `<div class="card log">
       <div class="${r.ok ? "ok" : "fail"}">${r.ok ? "✓" : "✗"} ${esc(r.message)}</div>
       <div class="path">${r.dest ? "→ " + esc(r.dest) : esc(r.source)}</div><div class="meta">${esc(r.at.replace("T", " "))}</div></div>`).join("")
-    : `<div class="empty">Nothing sorted yet.</div>`}</div>`;
+    : `<div class="empty">Nothing sorted yet.</div>`}</div>${pager("sorted", sorted.length)}`;
   // build the add form once, then only refresh the lists (so typing/picking a file isn't wiped)
   if (my !== seq) return;
   if (!$("#dlRest")) _last.delete($("#view")), $("#view").innerHTML = (dl.enabled ? `<div class="card" id="addForm"><div class="title" style="font-size:15px">Add a download</div>${addBox("", "", true, dlKind)}</div>` : "") + `<div id="dlRest"></div>`;
@@ -779,7 +782,7 @@ async function filmsBox() {
   h += `<h2>Series you have part of</h2><div class="card">${d.series.length ? pageOf("series", d.series, 10).map(x => `<details><summary style="cursor:pointer;padding:4px 0">${esc(x.name)} <span class="muted">· you have ${x.have} of ${x.total}</span></summary><div class="stack relgrid" style="margin:8px 0 12px">${x.missing.map(f => filmRow(f, true)).join("")}</div></details>`).join("") + pager("series", d.series.length, 10)
       : `<div class="hint">${sp.running ? "Checking your movies…" : d.series_checked ? "Nothing missing from the series you own." : "Not checked yet."}</div>`}
     <div class="hint" style="margin-top:6px">${d.series_checked ? "Checked " + esc(d.series_checked) + " · " : ""}${sp.running ? "checking…" : `<a href="#" onclick="api('/api/films/series/check',{method:'POST'}).then(()=>{toast('Checking your movies for series…');setTimeout(render,2000)});return false">Check now</a>`}</div></div>`;
-  if (d.wanted.length) h += `<h2>To get</h2><div class="stack relgrid">${d.wanted.map(w => filmRow({id: w.film, title: w.title, year: w.year, mark: "want"}, true)).join("")}</div>`;
+  if (d.wanted.length) h += `<h2>To get</h2><div class="stack relgrid">${pageOf("toget", d.wanted).map(w => filmRow({id: w.film, title: w.title, year: w.year, mark: "want"}, true)).join("")}</div>${pager("toget", d.wanted.length)}`;
   return h;
 }
 async function renderSubs() {

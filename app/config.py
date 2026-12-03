@@ -80,8 +80,12 @@ def load_config(path: str | Path | None = None) -> dict:
     plex.setdefault("url", "http://localhost:32400")
     plex.setdefault("token", "")
     plex.setdefault("scan_after_import", True)
+    plex.setdefault("director_collections", True)   # smart collections made in Plex itself, one per director...
+    plex.setdefault("country_collections", True)    # ...and one per country
+    plex.setdefault("collection_min_films", 2)      # only when there are at least this many films
 
     cfg.setdefault("system", {}).setdefault("drives", [])
+    cfg.setdefault("alerts", {}).setdefault("kinds", ["download", "album", "subtitle", "plex", "disk", "summary"])   # phone notifications
 
     cfg.setdefault("plex", {}).setdefault("url", "http://localhost:32400")
     server = cfg.setdefault("server", {})
@@ -92,7 +96,7 @@ def load_config(path: str | Path | None = None) -> dict:
 
 # ---------------------------------------------------------------- saving
 
-SECTION_ORDER = ["server", "music", "qbittorrent", "plex", "system", "subtitles", "backup", "tailnet", "updates"]
+SECTION_ORDER = ["server", "music", "qbittorrent", "plex", "system", "subtitles", "backup", "tailnet", "updates", "alerts"]
 RUNTIME_KEYS = {"roots"}  # filled in while running, never saved
 
 

@@ -243,20 +243,21 @@ class Plex:
                 continue
             mc = self.get(f"/library/sections/{d['key']}/all", includeGuids=1)
             for m in mc.get("Metadata", []):
-                imdb = ""
-                for g in m.get("Guid", []) or []:
-                    gid = g.get("id", "")
-                    if gid.startswith("imdb://"):
-                        imdb = gid[7:]
-                if not imdb:  # older agents: com.plexapp.agents.imdb://tt0113277?lang=en
-                    mm = re.search(r"(tt\d{5,})", m.get("guid", ""))
-                    imdb = mm.group(1) if mm else ""
-                info = {"title": m.get("title"), "year": str(m.get("year") or ""), "imdb": imdb}
+                info = {"title": m.get("title"), "year": str(m.get("year") or ""), "imdb": self.imdb_of(m)}
                 for media in m.get("Media", []) or []:
                     for part in media.get("Part", []) or []:
                         if part.get("file"):
                             index[part["file"].replace("\\", "/").lower()] = info
         return index
+
+    @staticmethod
+    def imdb_of(m: dict) -> str:
+        for g in m.get("Guid", []) or []:
+            gid = g.get("id", "")
+            if gid.startswith("imdb://"):
+                return gid[7:]
+        mm = re.search(r"(tt\d{5,})", m.get("guid", ""))   # older agents: com.plexapp.agents.imdb://tt0113277?lang=en
+        return mm.group(1) if mm else ""
 
     def music_albums(self) -> dict[str, set[str]]:
         """{normalized artist: {normalized album titles}} for every music library, as Plex knows them."""
@@ -285,21 +286,39 @@ class Plex:
             time.sleep(0.03)  # be gentle: this walks every movie, don't slow Plex down for people watching
             if progress:
                 progress(i, len(movies))
-            langs, path = set(), ""
             try:
                 detail = self.get(f"/library/metadata/{m['ratingKey']}").get("Metadata", [{}])[0]
             except Exception:
                 continue
-            for media in detail.get("Media", []) or []:
-                for part in media.get("Part", []) or []:
-                    path = path or part.get("file", "")
-                    for st in part.get("Stream", []) or []:
-                        if st.get("streamType") == 3:
-                            langs.add((st.get("languageCode") or st.get("language") or "?").lower())
-            out.append({"key": str(m["ratingKey"]), "title": m.get("title", ""), "year": m.get("year") or "",
-                        "path": path, "langs": sorted(langs), "duration": int(detail.get("duration") or m.get("duration") or 0)})
+            out.append(self.movie_entry(detail, m))
             time.sleep(0.02)  # be gentle with Plex
         return out
+
+    @staticmethod
+    def movie_entry(detail: dict, m: dict | None = None) -> dict:
+        """One movie's file and subtitle languages (embedded and sidecar), from its /library/metadata answer."""
+        m = m or detail
+        langs, path = set(), ""
+        for media in detail.get("Media", []) or []:
+            for part in media.get("Part", []) or []:
+                path = path or part.get("file", "")
+                for st in part.get("Stream", []) or []:
+                    if st.get("streamType") == 3:
+                        langs.add((st.get("languageCode") or st.get("language") or "?").lower())
+        return {"key": str(m["ratingKey"]), "title": m.get("title", ""), "year": m.get("year") or "",
+                "path": path, "langs": sorted(langs), "duration": int(detail.get("duration") or m.get("duration") or 0)}
+
+    def item(self, key: str) -> dict:
+        """Full details of one item (movie, album, track...); {} when Plex no longer has it."""
+        try:
+            return (self.get(f"/library/metadata/{key}").get("Metadata") or [{}])[0]
+        except Exception:
+            return {}
+
+    def machine_id(self) -> str:
+        if not getattr(self, "_mid", ""):
+            self._mid = self.get("/").get("machineIdentifier", "")
+        return self._mid
 
     # ---------- actions ----------
     def scan(self, section_key: str | None = None, path: str | None = None):

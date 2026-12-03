@@ -56,6 +56,20 @@ CREATE TABLE IF NOT EXISTS movie_subs (
     langs       TEXT,               -- subtitle languages Plex sees, comma separated
     checked_at  TEXT
 );
+CREATE TABLE IF NOT EXISTS alerts (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,   -- the phone shows each one once, as a notification
+    at          TEXT,
+    kind        TEXT,               -- download | album | subtitle | plex | disk | health | summary
+    title       TEXT,
+    body        TEXT
+);
+CREATE TABLE IF NOT EXISTS plex_collections (
+    rating_key  TEXT PRIMARY KEY,   -- a collection this app made in Plex (only these are ever changed or removed)
+    kind        TEXT,               -- director | country
+    tag         TEXT,
+    section     TEXT,
+    at          TEXT
+);
 CREATE TABLE IF NOT EXISTS sort_log (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     at          TEXT,
@@ -109,6 +123,11 @@ class DB:
     def query(self, sql, params=()) -> list[dict]:
         with self.lock:
             return [dict(r) for r in self.conn.execute(sql, params).fetchall()]
+
+    # --- things worth a phone notification ---
+    def alert(self, kind: str, title: str, body: str = ""):
+        self.execute("INSERT INTO alerts (at, kind, title, body) VALUES (?,?,?,?)", (now(), kind, title[:200], body[:500]))
+        self.execute("DELETE FROM alerts WHERE id <= (SELECT MAX(id) - 300 FROM alerts)")   # keep only the latest few hundred
 
     # --- sort log ---
     def log_sort(self, source, dest, ok, message=""):

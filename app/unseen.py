@@ -128,6 +128,14 @@ class Unseen:
             self.progress["error"] = str(e)[:200]
         self.progress["running"] = False
 
+    def now_known(self, folders: set[str]):
+        """Plex just added something from these folders: they're no longer "not in Plex yet"."""
+        f = {norm(x) for x in folders if x}
+        keep = [i for i in self.items if norm(i["folder"]) not in f and not any(norm(i["path"]).startswith(x + "/") for x in f)]
+        if len(keep) != len(self.items):
+            self.items = keep
+            self._save()
+
     def folders(self) -> list[dict]:
         groups: dict[str, dict] = {}
         for i in self.items:

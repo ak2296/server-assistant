@@ -17,7 +17,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
-from . import backup, netfetch, tailnet, discovery, library, plex, plexlib, qbit, qbmanager, releases, safety, sorter, films, subcheck, subdrop, subsources, subtitles, system, unseen
+from . import backup, netfetch, tailnet, discovery, library, plex, plexlib, plexlive, plexfix, plexcollections, musiccheck, quality, qbit, qbmanager, releases, safety, sorter, films, subcheck, subdrop, subsources, subtitles, system, unseen
 from .config import DATA, ROOT, VERSION, load_config, save_config
 from .db import DB
 
@@ -72,6 +72,13 @@ class State:
         self.schedule = Schedule(DATA / "schedule.json")
         if self.db.query("SELECT COUNT(*) n FROM movie_subs")[0]["n"]:   # results already there: no rerun at this start
             self.schedule.seed(["subtitle_search", "subtitle_files", "folder_walk", "movie_list"])
+        self.fix = plexfix.PlexFix(self.plex, DATA)
+        self.disk_alerted: dict[str, float] = {}
+        self.musiccheck = musiccheck.MusicCheck(self.db, self.plex)
+        self.quality = quality.Quality(self.plex, DATA)
+        self.kick_music = threading.Event()
+        self.collections = plexcollections.Collections(self.plex, self.db, lambda: self.cfg)
+        self.live = plexlive.PlexLive(self.plex, lambda a, r, n: _plex_changes(self, a, r, n))
         self.release_full = threading.Event()   # "Check now": every artist
         self.release_queue: set[str] = set()     # just these artists (one you picked or brought back)
 
@@ -149,7 +156,9 @@ state: State | None = None
 
 
 RELEASE_EVERY_DAYS = 10
-VIDEO_EVERY_DAYS = 10   # walking the movie folders, the subtitle search and the subtitle-file check
+VIDEO_EVERY_DAYS = 10   # the subtitle search and the subtitle-file check
+WALK_EVERY_DAYS = 30    # walking the library folders and re-reading every movie from Plex: only a safety net now,
+                        # since Plex's live messages tell us about each new or removed item as it happens
 
 
 class Schedule:
@@ -231,6 +240,7 @@ def _release_loop(st: State):
         st.release_queue.clear()
         st.release_progress["running"] = True
         try:
+            began = plexlib.now()
             if full:
                 releases.refresh_owned(st.db, st.cfg)
                 releases.check_all(st.db, st.cfg, st.release_progress)
@@ -243,6 +253,10 @@ def _release_loop(st: State):
                     except Exception as e:
                         log.warning("Release check failed for %s: %s", folder, e)
                 st.release_progress.update(current="", done=len(only), total=len(only))
+            found = st.db.query("SELECT artist, title FROM releases WHERE status='new' AND found_at >= ? AND artist NOT IN (SELECT artist FROM skipped_artists) ORDER BY date DESC", (began,))
+            if found:
+                st.db.alert("album", f"{len(found)} new release{'s' if len(found) > 1 else ''} from your artists",
+                            ", ".join(f"{r['artist']}: {r['title']}" for r in found[:4]) + (" …" if len(found) > 4 else ""))
         except Exception:
             log.exception("Release check crashed")
         st.release_progress.update(running=False, last_run=time.strftime("%Y-%m-%d %H:%M"))
@@ -261,6 +275,8 @@ def _subs_loop(st: State):
         try:
             n = subtitles.run(st.db, st.cfg, st.sources, st.plex)
             st.subs_progress["last_count"] = n
+            if n:
+                st.db.alert("subtitle", f"{n} new subtitle{'s' if n > 1 else ''} downloaded", "For movies that didn't have them yet.")
         except Exception:
             log.exception("Subtitle run crashed")
         st.schedule.done("subtitle_search")
@@ -289,6 +305,25 @@ def _subcheck_loop(st: State):
         if st.cfg["subtitles"].get("enabled", True):
             st.subcheck.run()
         st.schedule.done("subtitle_files")
+
+
+MUSIC_CHECK_EVERY_DAYS = 30
+
+
+def _music_check_loop(st: State):
+    """Incomplete albums, albums without a cover, artists like yours: once a month, in the background."""
+    st.stop.wait(1800)   # never right at start-up
+    while not st.stop.is_set():
+        st.musiccheck.progress["next"] = time.strftime("%Y-%m-%d", time.localtime(st.schedule.last("music_check") + MUSIC_CHECK_EVERY_DAYS * 86400))
+        _wait_due(st, "music_check", MUSIC_CHECK_EVERY_DAYS * 86400, st.kick_music)
+        if st.stop.is_set():
+            break
+        st.musiccheck.run()
+        try:
+            st.quality.run(st.musiccheck.stop)
+        except Exception as e:
+            log.warning("Quality check failed: %s", e)
+        st.schedule.done("music_check")
 
 
 def _films_loop(st: State):
@@ -327,7 +362,7 @@ def _plex_library_loop(st: State):
                 releases.PLEX_ALBUMS = st.plex.music_albums()
             except Exception as e:
                 log.info("Couldn't read albums from Plex: %s", e)
-            if st.schedule.wait_s("folder_walk", VIDEO_EVERY_DAYS * 86400) <= 0:  # walks the library folders: every 10 days, when the PC isn't busy
+            if st.schedule.wait_s("folder_walk", WALK_EVERY_DAYS * 86400) <= 0:  # walks the library folders: safety net, when the PC isn't busy
                 try:
                     for _ in range(6):
                         if psutil.cpu_percent(interval=1) < 50:
@@ -337,13 +372,36 @@ def _plex_library_loop(st: State):
                     st.schedule.done("folder_walk")
                 except Exception:
                     log.exception("Check for new files crashed")
-            if st.schedule.wait_s("movie_list", VIDEO_EVERY_DAYS * 86400) <= 0:  # every movie's subtitles in Plex: every 10 days
+            if st.schedule.wait_s("movie_list", WALK_EVERY_DAYS * 86400) <= 0:  # every movie's subtitles in Plex: safety net
                 try:
                     st.subscan.run()
                     st.schedule.done("movie_list")
                 except Exception:
                     log.exception("Subtitle scan crashed")
+            if time.time() - st.fix.at > 20 * 3600:   # items Plex couldn't identify: one listing per library, once a day
+                try:
+                    st.fix.run()
+                except Exception as e:
+                    log.info("Unidentified-items check failed: %s", e)
         n += 1
+        if st.schedule.wait_s("weekly_summary", 7 * 86400) <= 0:   # the week in one phone notification
+            try:
+                if st.schedule.last("weekly_summary"):
+                    w = weekly_summary()
+                    parts = [f"{w['plays']} plays", f"{w['added']} added to Plex", f"{w['releases']} new releases", f"{w['subtitles']} subtitles"]
+                    if w.get("tightest_drive"):
+                        parts.append(f"{w['tightest_drive']['free'] / 1024 ** 3:.0f} GB free on {w['tightest_drive']['mount']}")
+                    st.db.alert("summary", "Your week on the server", ", ".join(parts) + ".")
+                st.schedule.done("weekly_summary")
+            except Exception:
+                log.exception("Weekly summary failed")
+        try:   # a drive getting full: tell the phone, at most once a day per drive
+            for d in _low_drives(st.monitor.snapshot().get("drives", [])):
+                if time.time() - st.disk_alerted.get(d["mount"], 0) > 86400:
+                    st.disk_alerted[d["mount"]] = time.time()
+                    st.db.alert("disk", f"Drive {d['mount']} is getting full", f"Only {d['free'] / 1024 ** 3:.0f} GB free.")
+        except Exception:
+            pass
         try:
             mark = DATA / "safety" / "daily" / "taken.txt"
             if not mark.exists() or time.time() - mark.stat().st_mtime > 20 * 3600:
@@ -356,10 +414,74 @@ def _plex_library_loop(st: State):
                 files = backup.existing(b["folder"])
                 due = not files or time.time() - files[-1].stat().st_mtime > float(b.get("every_days", 7)) * 86400
                 if due:
-                    backup.run(b["folder"], int(b.get("keep", 2)))
+                    backup.run(b["folder"], int(b.get("keep", 2)), DATA)
         except Exception as e:
             log.warning("Backup failed: %s", e)
         st.stop.wait(3 * 3600)
+
+
+def _plex_changes(st: State, added: dict, removed: dict, scans: int):
+    """Plex has added or removed things (from its live messages). Only these items are looked at."""
+    M = plexlive
+    movies_new, folders, videos, info = [], set(), [], {}
+    for key, typ in list(added.items())[:200]:
+        d = st.plex.item(key)
+        if not d:
+            continue
+        if typ in (M.MOVIE, M.SHOW, M.ARTIST, M.ALBUM):   # did Plex identify it?
+            st.fix.seen(key, d, {M.MOVIE: "movie", M.SHOW: "show", M.ARTIST: "artist", M.ALBUM: "album"}[typ])
+        if typ == M.MOVIE:
+            e = st.plex.movie_entry(d)
+            was = st.db.query("SELECT 1 FROM movie_subs WHERE rating_key=?", (key,))
+            st.db.execute("INSERT OR REPLACE INTO movie_subs (rating_key, title, year, path, langs, checked_at, duration) VALUES (?,?,?,?,?,?,?)",
+                          (e["key"], e["title"], str(e["year"]), e["path"], ",".join(e["langs"]), plexlib.now(), e["duration"]))
+            if e["path"]:
+                folders.add(str(Path(e["path"]).parent))
+                if not was:
+                    movies_new.append(e)
+                    videos.append(Path(e["path"]))
+                    info[e["path"].replace("\\", "/").lower()] = {"title": e["title"], "year": str(e["year"]), "imdb": st.plex.imdb_of(d)}
+        elif typ in (M.ALBUM, M.TRACK):
+            f = ""
+            for media in d.get("Media", []) or []:     # a track: its own file
+                for part in media.get("Part", []) or []:
+                    f = f or part.get("file", "")
+            if not f and typ == M.ALBUM:                 # an album: the folder of its first track
+                try:
+                    kids = st.plex.get(f"/library/metadata/{key}/children").get("Metadata", [])[:1]
+                    f = ((kids[0].get("Media") or [{}])[0].get("Part") or [{}])[0].get("file", "") if kids else ""
+                except Exception:
+                    pass
+            if f:
+                folders.add(str(Path(f).parent))
+    for key, typ in removed.items():
+        st.fix.forget(key)
+        if typ == M.MOVIE:
+            st.db.execute("DELETE FROM movie_subs WHERE rating_key=?", (key,))
+    if any(t in (M.ARTIST, M.ALBUM, M.TRACK) for t in list(added.values()) + list(removed.values())):
+        try:
+            releases.PLEX_ALBUMS = st.plex.music_albums()
+        except Exception as e:
+            log.info("Couldn't read albums from Plex: %s", e)
+    if folders:
+        st.unseen.now_known(folders)
+    _RECENT["at"] = 0.0                       # the home page's "Recently added" picks it up on its next look
+    for e in movies_new[:10]:
+        st.db.alert("plex", f"Added to Plex: {e['title']}" + (f" ({e['year']})" if e["year"] else ""))
+    if videos and st.cfg["subtitles"].get("enabled"):   # a new movie: its subtitles now, not in up to 10 days
+        try:
+            st.subcheck.cfg = st.cfg
+            st.subcheck.run([e["key"] for e in movies_new])
+            n = subtitles.run(st.db, st.cfg, st.sources, st.plex, only=videos, info=info)
+            if n:
+                st.db.alert("subtitle", f"Subtitles found for {n} new movie" + ("s" if n > 1 else ""),
+                            ", ".join(e["title"] for e in movies_new[:5]))
+                st.plex.scan_path(videos[0].parent)
+        except Exception:
+            log.exception("Subtitles for new movies failed")
+    if movies_new:
+        st.collections.kick.set()   # a new director or country may now have enough films for a Plex collection
+    log.info("Plex changes: %d added, %d removed, %d new movies", len(added), len(removed), len(movies_new))
 
 
 def _downloader_loop(st: State):
@@ -388,9 +510,11 @@ def _downloader_loop(st: State):
 async def lifespan(app: FastAPI):
     global state
     state = State()
-    for fn in (_release_loop, _subs_loop, _subdrop_loop, _films_loop, _subcheck_loop, _sorter_loop, _plex_library_loop, _auto_update_loop):
+    for fn in (_music_check_loop, _release_loop, _subs_loop, _subdrop_loop, _films_loop, _subcheck_loop, _sorter_loop, _plex_library_loop, _auto_update_loop):
         threading.Thread(target=fn, args=(state,), daemon=True).start()
     threading.Thread(target=state.monitor.run_forever, args=(state.stop,), daemon=True).start()
+    threading.Thread(target=state.live.run_forever, args=(state.stop,), daemon=True).start()
+    threading.Thread(target=state.collections.run_forever, args=(state.stop,), daemon=True).start()
     threading.Thread(target=discovery.advertise, args=(int(state.cfg["server"]["port"]),), daemon=True).start()
     threading.Thread(target=state.tailnet.start, args=(state.cfg,), daemon=True).start()
     threading.Thread(target=state.resolve_paths, daemon=True).start()  # ask Plex for folders in the background
@@ -399,6 +523,9 @@ async def lifespan(app: FastAPI):
     state.tailnet.stop()
     discovery.stop()
     state.stop.set()
+    state.collections.kick.set()
+    state.kick_music.set()
+    state.musiccheck.stop.set()
     state.kick_releases.set()
     state.kick_subs.set()
     state.kick_drop.set()
@@ -711,6 +838,59 @@ def unskip_artist(artist: str):
     return {"ok": True}
 
 
+@app.get("/api/music/library")
+def music_library():
+    mc = state.musiccheck
+    if not mc.progress.get("last_run") and state.schedule.last("music_check"):
+        mc.progress["last_run"] = time.strftime("%Y-%m-%d %H:%M", time.localtime(state.schedule.last("music_check")))
+    return {"incomplete": mc.incomplete(), "no_cover": mc.no_cover(), "similar": mc.similar(), "progress": mc.progress,
+            "low": state.quality.data.get("low_music", [])}
+
+
+@app.get("/api/movies/quality")
+def movies_quality():
+    q = state.quality.data
+    return {"dups": q.get("dup_movies", []), "sd": q.get("sd_movies", []), "at": q.get("at", "")}
+
+
+@app.post("/api/music/library/check")
+def music_library_check():
+    state.kick_music.set()
+    return {"ok": True}
+
+
+@app.get("/api/music/cover-options")
+def music_cover_options(key: str):
+    try:
+        return {"covers": state.musiccheck.cover_options(key)}
+    except Exception as e:
+        raise HTTPException(502, "Couldn't look for covers: " + str(e)[:150])
+
+
+class CoverBody(BaseModel):
+    key: str
+    url: str
+
+
+@app.post("/api/music/cover")
+def music_cover(body: CoverBody):
+    if not re.fullmatch(r"\d+", body.key):
+        raise HTTPException(400, "Unknown album.")
+    try:
+        saved = state.musiccheck.set_cover(body.key, body.url)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(502, "Couldn't set the cover: " + str(e)[:150])
+    return {"ok": True, "saved": saved}
+
+
+@app.post("/api/music/similar/hide")
+def music_similar_hide(body: ArtistBody):
+    state.musiccheck.hide_similar(body.artist[:200])
+    return {"ok": True}
+
+
 @app.get("/api/library/subtitle-gaps")
 def subtitle_gaps():
     """Movies Plex says are missing a wanted subtitle language."""
@@ -987,6 +1167,94 @@ def weekly_summary():
     return out
 
 
+def _low_drives(drives: list[dict]) -> list[dict]:
+    """Drives getting full: under 10% or under 20 GB free."""
+    return [d for d in drives if d["total"] and (d["free"] / d["total"] < 0.10 or d["free"] < 20 * 1024 ** 3)]
+
+
+def _when(ts: float) -> str:
+    return time.strftime("%Y-%m-%d", time.localtime(ts)) if ts else "not yet"
+
+
+ALERT_KINDS = ("download", "album", "subtitle", "plex", "disk", "summary")
+
+
+@app.get("/api/alerts")
+def alerts(after: int = -1):
+    """Phone notifications. after=-1: just tell the phone where the list is now (a new phone doesn't get old ones)."""
+    last = state.db.query("SELECT COALESCE(MAX(id), 0) m FROM alerts")[0]["m"]
+    if after < 0:
+        return {"last": last, "alerts": []}
+    on = set(state.cfg.get("alerts", {}).get("kinds", ALERT_KINDS))
+    rows = state.db.query("SELECT id, at, kind, title, body FROM alerts WHERE id > ? ORDER BY id LIMIT 20", (after,))
+    return {"last": last, "alerts": [r for r in rows if r["kind"] in on]}
+
+
+@app.get("/api/health")
+def health():
+    """Is everything working? One line per part, read from what the app already knows (nothing heavy here)."""
+    items = []
+    ov = state.ov or {}
+    if state.plex.configured and (not ov or time.time() - state.ov_at > 60):   # nobody opened the Server page lately
+        try:
+            ov = {"online": True, "server": state.plex.server()}
+        except Exception:
+            ov = {"online": False}
+    if not state.plex.configured:
+        items.append({"name": "Plex", "state": "bad", "text": "Not connected: no Plex token found on this PC."})
+    else:
+        on = ov.get("online")
+        items.append({"name": "Plex", "state": "ok" if on else ("bad" if ov else "warn"),
+                      "text": f"Running, version {(ov.get('server') or {}).get('version', '').split('-')[0]}" if on else "Not responding." if ov else "Checking…"})
+        ls = state.live.status
+        items.append({"name": "Live updates from Plex", "state": "ok" if ls["connected"] else "warn",
+                      "text": "Plex tells the app about new and removed items as they happen." if ls["connected"] else
+                              "Not connected right now; the app tries again by itself. Meanwhile new items are found by the monthly folder check."})
+    mode = state.dl_mode
+    if mode == "off":
+        items.append({"name": "Downloads", "state": "off", "text": "Turned off."})
+    else:
+        busy = state.qbit is None and qbmanager.STATE["state"] in ("starting", "downloading", "unpacking", "waiting")
+        bad = state.qbit is None or bool(state.qbit_error)
+        items.append({"name": "Downloads", "state": "warn" if busy else "bad" if bad else "ok", "text": state.qbit_error or state.dl_problem or ("Not running." if state.qbit is None else "qBittorrent is running.")})
+    tn = state.tailnet.status(state.cfg)
+    if not tn["enabled"]:
+        items.append({"name": "Away from home", "state": "off", "text": "Turned off."})
+    else:
+        items.append({"name": "Away from home", "state": "ok" if tn.get("state") == "up" else "bad" if tn.get("state") in ("error", "missing") else "warn",
+                      "text": "Your phone can reach the server from anywhere." if tn.get("state") == "up" else (tn.get("error") or f"State: {tn.get('state')}")})
+    drives = state.monitor.snapshot().get("drives", [])
+    low = _low_drives(drives)
+    items.append({"name": "Disk space", "state": "warn" if low else "ok",
+                  "text": "; ".join(f"{d['mount']} has only {d['free'] / 1024 ** 3:.0f} GB free ({100 - d['percent']:.0f}%)" for d in low)
+                          or "Every drive has room."})
+    b = state.cfg["backup"]
+    if not b.get("enabled") or not b.get("folder"):
+        items.append({"name": "Backup", "state": "off", "text": "Off. Turn it on under Settings → Backup."})
+    else:
+        files = backup.existing(b["folder"])
+        age = time.time() - files[-1].stat().st_mtime if files else None
+        late = age is None or age > float(b.get("every_days", 7)) * 2 * 86400
+        items.append({"name": "Backup", "state": "warn" if late else "ok",
+                      "text": f"Last one {_when(time.time() - age)}." if age is not None else "No backup made yet."})
+    if UPDATE_INFO.get("error"):
+        items.append({"name": "App updates", "state": "warn", "text": "The last update check failed: " + UPDATE_INFO["error"][:120]})
+    sch = state.schedule
+    rp = state.release_progress
+    jobs = [
+        {"name": "New albums", "last": rp.get("last_run") or "not yet", "next": rp.get("next", ""), "running": rp.get("running")},
+        {"name": "Subtitle search", "last": _when(sch.last("subtitle_search")), "next": state.subs_progress.get("next", ""), "running": state.subs_progress.get("running")},
+        {"name": "Subtitle files check", "last": _when(sch.last("subtitle_files")), "next": _when(sch.last("subtitle_files") + VIDEO_EVERY_DAYS * 86400) if sch.last("subtitle_files") else "", "running": state.subcheck.progress.get("running")},
+        {"name": "Folder check (safety net)", "last": _when(sch.last("folder_walk")), "next": _when(sch.last("folder_walk") + WALK_EVERY_DAYS * 86400) if sch.last("folder_walk") else "", "running": state.unseen.progress.get("running")},
+        {"name": "Music library check (incomplete albums, covers, similar artists, quality)", "last": _when(sch.last("music_check")),
+         "next": _when(sch.last("music_check") + MUSIC_CHECK_EVERY_DAYS * 86400) if sch.last("music_check") else "", "running": state.musiccheck.progress.get("running"),
+         "error": state.musiccheck.progress.get("error", "")},
+        {"name": "Items Plex couldn't identify", "last": _when(state.fix.at), "next": "daily"},
+        {"name": "Collections in Plex", "last": state.collections.last["at"] or "not yet", "next": "daily", "error": state.collections.last["error"]},
+    ]
+    return {"items": items, "jobs": jobs}
+
+
 @app.get("/api/tailnet")
 def tailnet_status():
     return state.tailnet.status(state.cfg)
@@ -1016,7 +1284,7 @@ def tailnet_restart():
 @app.get("/api/backup")
 def backup_info():
     b = state.cfg["backup"]
-    return {**backup.status(b.get("folder", "")), "enabled": bool(b.get("enabled")), "folder": b.get("folder", ""),
+    return {**backup.status(b.get("folder", ""), DATA), "enabled": bool(b.get("enabled")), "folder": b.get("folder", ""),
             "keep": b.get("keep", 2), "every_days": b.get("every_days", 7), "busy": state.backup_busy}
 
 
@@ -1027,7 +1295,7 @@ def backup_now():
         raise HTTPException(400, "Choose a backup folder first (and save).")
     state.backup_busy = True
     try:
-        path = backup.run(b["folder"], int(b.get("keep", 2)))
+        path = backup.run(b["folder"], int(b.get("keep", 2)), DATA)
     except Exception as e:
         raise HTTPException(500, str(e)[:200])
     finally:
@@ -1186,6 +1454,45 @@ def plex_scan(section: str | None = None):
     return {"ok": True}
 
 
+@app.get("/api/plex/unmatched")
+def plex_unmatched():
+    return state.fix.listing()
+
+
+@app.post("/api/plex/unmatched/check")
+def plex_unmatched_check():
+    threading.Thread(target=state.fix.run, daemon=True).start()
+    return {"ok": True}
+
+
+@app.get("/api/plex/matches")
+def plex_matches(key: str, title: str, year: str = ""):
+    if not re.fullmatch(r"\d+", key):
+        raise HTTPException(400, "Unknown item.")
+    try:
+        return {"results": state.fix.matches(key, title.strip()[:200], year.strip()[:4])}
+    except Exception as e:
+        raise HTTPException(502, "Plex couldn't search: " + str(e)[:150])
+
+
+class MatchBody(BaseModel):
+    key: str
+    guid: str
+    name: str
+    year: str = ""
+
+
+@app.post("/api/plex/match")
+def plex_match(body: MatchBody):
+    if not re.fullmatch(r"\d+", body.key):
+        raise HTTPException(400, "Unknown item.")
+    try:
+        state.fix.apply(body.key, body.guid, body.name[:300], body.year[:4])
+    except Exception as e:
+        raise HTTPException(502, "Plex didn't accept it: " + str(e)[:150])
+    return {"ok": True}
+
+
 class StopBody(BaseModel):
     reason: str = "The server is being restarted."
 
@@ -1231,6 +1538,7 @@ def get_settings():
         "movies": {"exclude": sub.get("exclude", []), "mode": _folder_mode(sub["movie_folders"]), "custom": _as_list(sub["movie_folders"]), "in_use": sub["roots"]},
         "subtitles": {"enabled": bool(sub.get("enabled")), "languages": sub["languages"], "drop_folder": sub.get("drop_folder", ""),
                       "drop_default": str(DATA / "Subtitle inbox"),
+                      "deepl_key": SECRET if sub.get("deepl_key") else "",
                       "api_key": SECRET if sub.get("api_key") else "", "username": sub.get("username", ""),
                       "password": SECRET if sub.get("password") else ""},
         "qbittorrent": {"engine": q.get("engine", "builtin"), "enabled": bool(q.get("enabled")), "url": q["url"], "username": q.get("username", ""),
@@ -1238,6 +1546,7 @@ def get_settings():
                         "upload_limit_kb": q.get("upload_limit_kb", 1)},
         "plex": {"url": p["url"], "token": SECRET if p.get("token") else "", "auto_token": not p.get("token") and state.plex.configured},
         "system": {"drives": c["system"]["drives"]},
+        "alerts": {"kinds": list(c.get("alerts", {}).get("kinds", ALERT_KINDS))},
     }
 
 
@@ -1249,6 +1558,7 @@ class SettingsBody(BaseModel):
     backup: dict = {}
     tailnet: dict = {}
     updates: dict = {}
+    alerts: dict = {}
     plex: dict
     system: dict
 
@@ -1321,6 +1631,8 @@ def save_settings(body: SettingsBody):
                         "authkey": (tn.get("authkey") or "").strip() if "authkey" in tn else old.get("authkey", ""),
                         "helper_url": (tn.get("helper_url") or "").strip() if "helper_url" in tn else old.get("helper_url", "")}
         threading.Thread(target=state.tailnet.start, args=(c,), daemon=True).start()
+    if "alerts" in sent and isinstance(body.alerts.get("kinds"), list):
+        c["alerts"] = {"kinds": [k for k in body.alerts["kinds"] if k in ALERT_KINDS]}
     if "backup" in sent and body.backup:
         bk, old = body.backup, c["backup"]
         c["backup"] = {"enabled": bool(bk["enabled"]) if "enabled" in bk else bool(old.get("enabled")),
@@ -1348,6 +1660,8 @@ def save_settings(body: SettingsBody):
                 raise HTTPException(400, f"The subtitle inbox folder can't be made: {df}")
         sub["drop_folder"] = df
         state.kick_drop.set()
+    if has(s, "deepl_key") and s.get("deepl_key") != SECRET:
+        sub["deepl_key"] = str(s.get("deepl_key") or "").strip()
     if has(s, "languages"):
         sub["languages"] = [x.strip().lower() for x in str(s.get("languages", "")).replace(";", ",").split(",") if x.strip()] \
             if isinstance(s.get("languages"), str) else [x.lower() for x in s.get("languages", [])]
@@ -1430,7 +1744,7 @@ import io
 import subprocess
 import zipfile
 
-UPDATE_KEEP_TOP = {"release_check.json", "schedule.json", "config.toml", "config.toml.bak", "subtitle_sources.json", "installed.flag", "server.log", "server.old.log",
+UPDATE_KEEP_TOP = {"release_check.json", "schedule.json", "quality.json", "unmatched.json", "config.toml", "config.toml.bak", "subtitle_sources.json", "installed.flag", "server.log", "server.old.log",
                    "unseen_ignore.json", "unseen.json", "plex_folders.json", "torrents.json", "subtitle_inbox.json"}
 UPDATE_SKIP_TOP_DIRS = ("safety/", "qbittorrent/", "downloads/", "backups/", "tools/", "Subtitle inbox/", "subtitle-backups/")
 UPDATE_SKIP_DIRS = (".venv/", "__pycache__/", "android-source/", "desktop-app/", "installer/")

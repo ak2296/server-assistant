@@ -98,6 +98,7 @@ def handle_finished(db: DB, cfg: dict, client: QBit, import_fn) -> None:
             continue
         client.remove(t["hash"])
         db.execute("INSERT OR IGNORE INTO imported (hash, name) VALUES (?,?)", (t["hash"], t["name"]))
+        db.alert("download", "Download finished", t["name"])
         if t.get("category") != client.category:
             log.info("Finished (not music): %s", t["name"])
             continue

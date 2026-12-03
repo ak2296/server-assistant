@@ -158,11 +158,13 @@ class SubCheck:
         res["path"] = str(sub)
         return res
 
-    def run(self):
+    def run(self, keys: list[str] | None = None):
+        """keys: only these movies (just added to Plex); otherwise all of them."""
         if self.progress["running"]:
             return
         langs = self._langs()
-        rows = [r for r in self.db.query("SELECT rating_key, title, path, COALESCE(duration, 0) AS duration FROM movie_subs") if r["path"]]
+        rows = [r for r in self.db.query("SELECT rating_key, title, path, COALESCE(duration, 0) AS duration FROM movie_subs") if r["path"]
+                and (keys is None or r["rating_key"] in keys)]
         self.progress.update(running=True, done=0, total=len(rows), fixed=0)
         try:
             for i, r in enumerate(rows, 1):

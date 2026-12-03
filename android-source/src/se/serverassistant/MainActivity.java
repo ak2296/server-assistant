@@ -85,6 +85,9 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
         pendingIntent = getIntent();
+        AlertJob.schedule(this);   // news from the server as phone notifications
+        if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[] { "android.permission.POST_NOTIFICATIONS" }, 5);
         startApp();
         Updater.check(this, prefs, false);
     }
@@ -198,6 +201,7 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
+    static volatile boolean visible;   // the app is on screen (the background news check then leaves the connection alone)
     private boolean offline;       // the "Can't reach your server" screen is showing
     private boolean paused;
     private long pausedAt;
@@ -205,6 +209,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        visible = false;
         paused = true;
         pausedAt = System.currentTimeMillis();
         watchId++;   // no server checks while the app is in the background (Android cuts its network then)
@@ -213,6 +218,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        visible = true;
         if (!paused) return;   // the first resume comes right after start-up
         paused = false;
         if (connecting) return;

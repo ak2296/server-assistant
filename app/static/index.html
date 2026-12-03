@@ -56,6 +56,12 @@
   .actions a:hover { color:var(--accent); }
   .empty { color:var(--muted); text-align:center; padding:34px 20px; }
   .chips { display:flex; gap:8px; padding:0 2px 12px; flex-wrap:wrap; }
+  .calgrid { display:grid; grid-template-columns:repeat(7, 1fr); gap:4px; }
+  .calhead { text-align:center; font-size:12px; color:var(--muted); padding:2px 0; }
+  .calday { position:relative; min-height:52px; padding:4px; border-radius:8px; background:var(--bg); font-weight:500; font-size:13px; display:flex; flex-direction:column; align-items:flex-start; gap:2px; overflow:hidden; }
+  .calday:disabled { opacity:.55; cursor:default; } .calday.has { background:var(--card2); } .calday.today { box-shadow:inset 0 0 0 1px var(--accent); } .calday.on { box-shadow:inset 0 0 0 2px var(--accent); }
+  .calcov { width:100%; flex:1; min-height:22px; border-radius:4px; background-size:cover; background-position:center; }
+  .calmore { position:absolute; right:4px; bottom:4px; font-size:11px; background:rgba(0,0,0,.7); border-radius:6px; padding:0 4px; }
   .chip { background:var(--card2); color:var(--text); border-radius:20px; padding:8px 16px; font-size:14px; min-height:40px; }
   .chip.on { background:var(--accent); color:var(--on-accent); }
   .bar { height:8px; background:var(--line); border-radius:4px; overflow:hidden; margin-top:8px; }
@@ -241,7 +247,8 @@ function secInfo(t) {  // icon, one-line summary and status pill for each Settin
     "Subtitles": [ICO('<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 10h4M13 10h4M7 14h6"/>'), S.subtitles.languages.join(", "), on(S.subtitles.enabled)],
     "Plex": [ICO('<rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/>'), S.plex.url, S.plex_connected ? ["Connected", "ok"] : ["Not connected", "warn"]],
     "Away from home (Tailscale)": [ICO('<path d="M2 9a15 15 0 0120 0M5 12.5a10 10 0 0114 0M8.5 16a5 5 0 017 0"/><circle cx="12" cy="19.5" r="1"/>'), S.tailnet.mode === "connect" ? "This PC opens the dashboard" : "This PC is the server", on(S.tailnet.enabled)],
-    "Plex backup": [ICO('<path d="M4 7c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 7v5c0 1.7 3.6 3 8 3s8-1.3 8-3V7"/>'), `Every ${S.backup.every_days} days · keeps ${S.backup.keep}`, on(S.backup.enabled)],
+    "Phone notifications": [ICO('<path d="M6 8a6 6 0 0112 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.9 1.9 0 003.4 0"/>'), `${S.alerts.kinds.length} of 6 kinds`, on(S.alerts.kinds.length > 0)],
+    "Backup": [ICO('<path d="M4 7c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 7v5c0 1.7 3.6 3 8 3s8-1.3 8-3V7"/>'), `Every ${S.backup.every_days} days · keeps ${S.backup.keep}`, on(S.backup.enabled)],
     "Update": [ICO('<path d="M20 12a8 8 0 11-2.3-5.7M20 4v5h-5"/>'), S.updates.auto ? "Automatic" : "Manual", on(S.updates.auto, "Auto", "Manual")],
     "Server program": [ICO('<path d="M12 3v9M6.3 6.3a8 8 0 1011.4 0"/>'), "Restart or stop"],
     "Get the app": [ICO('<rect x="6" y="3" width="12" height="18" rx="2"/><path d="M11 18h2"/>'), "Install on this PC or phone"],
@@ -282,11 +289,21 @@ async function renderServer() {
   const my = seq;
   $("#heading").textContent = "Server";
   $("#actionBtn").hidden = true;
-  const [d, sum, uns, rec] = await Promise.all([api("/api/server"), api("/api/summary").catch(() => null), api("/api/library/unseen").catch(() => null), api("/api/library/recent").catch(() => null)]);
+  const [d, sum, uns, rec, unm, hl] = await Promise.all([api("/api/server"), api("/api/summary").catch(() => null), api("/api/library/unseen").catch(() => null), api("/api/library/recent").catch(() => null), api("/api/plex/unmatched").catch(() => null), api("/api/health").catch(() => null)]);
   const s = d.system, p = d.plex, a = d.app;
   const upd = !a.auto ? " · auto-update off" : a.update.error ? ` · <span class="fail">update check failed</span>` : a.update.result && a.update.result !== "up to date" ? " · " + esc(a.update.result) + "…" : "";
   const appLine = `Server Assistant <b style="color:var(--text)">v${esc(a.version)}</b>${upd}`;
   let h = "";
+  if (hl) {   // is everything working? problems first; open by itself only when something needs you
+    const col = {ok: "var(--good)", warn: "var(--accent)", bad: "var(--bad)", off: "var(--muted)"};
+    const bad = hl.items.filter(i => i.state === "bad" || i.state === "warn");
+    const rows = [...bad, ...hl.items.filter(i => !bad.includes(i))].map(i => `<div class="kv" style="padding:5px 0;gap:10px;align-items:flex-start">
+        <span style="white-space:nowrap"><span class="dot" style="background:${col[i.state]}"></span>${esc(i.name)}</span><span style="text-align:right">${esc(i.text)}</span></div>`).join("");
+    const jobs = hl.jobs.map(j => `<div style="padding:4px 0"><div style="color:var(--text)">${esc(j.name)}</div>
+        <div class="meta">${j.running ? `<span class="warn">Running now</span>` : `Last ${esc(j.last)}${j.next ? " · next " + esc(j.next) : ""}`}${j.error ? ` · <span class="warn">${esc(j.error)}</span>` : ""}</div></div>`).join("");
+    h += fold("health", "Health", rows + `<div class="small-t" style="margin:10px 0 4px">Background jobs on the server</div>${jobs}`,
+      bad.length ? `<span class="warn">${bad.length} need${bad.length === 1 ? "s" : ""} a look</span>` : "All good", bad.length > 0);
+  }
   if (sum) h += `<h2>This week</h2><div class="card"><div class="kv" style="gap:14px;flex-wrap:wrap">
       <span><b style="color:var(--text)">${sum.plays}</b> plays by ${sum.viewers} ${sum.viewers === 1 ? "person" : "people"}</span><span><b style="color:var(--text)">${sum.added}</b> added to Plex</span>
       <span><b style="color:var(--text)">${sum.subtitles}</b> subtitles</span><span><b style="color:var(--text)">${sum.releases}</b> new releases</span><span><b style="color:var(--text)">${sum.sorted}</b> files sorted</span></div>
@@ -368,6 +385,13 @@ async function renderServer() {
       ${pageOf("unseen", uns.folders).map(g => `<div class="kv" style="padding:6px 0;gap:10px;align-items:flex-start"><span style="min-width:0"><span style="color:var(--text);overflow-wrap:anywhere">${esc(g.folder.split(/[\\/]/).slice(-2).join(" / "))}</span><br><span class="meta">${g.kind === "audio" ? "♪" : "▶"} ${g.files.length} file${g.files.length > 1 ? "s" : ""} · ${esc(g.files[0])}${g.files.length > 1 ? " …" : ""}</span></span>
         <span style="white-space:nowrap"><button class="small" data-f="${esc(g.folder)}" onclick="sendUnseen(this.dataset.f)">Scan</button> <button class="small" data-f="${esc(g.folder)}" onclick="ignoreUnseen(this.dataset.f)" title="Never list this folder again">Hide</button></span></div>`).join("")}
       ${pager("unseen", uns.folders.length)}`, `${uns.count} file${uns.count === 1 ? "" : "s"}`, true);
+    // Things Plex couldn't identify: they show without the right poster and details until matched
+    if (unm && unm.items.length) h += fold("unmatched", "Plex couldn't identify", `
+      <div class="hint" style="margin:0 0 8px">Plex has these but doesn't know what they are, so they show without the right poster or details. Use Fix to search and pick the right one. Checked ${esc(unm.checked || "–")}, and again every time Plex adds something.</div>
+      ${pageOf("unmatched", unm.items).map(i => `<div class="kv" style="padding:6px 0;gap:10px;align-items:flex-start"><span style="min-width:0"><span style="color:var(--text);overflow-wrap:anywhere">${esc(i.title)}${i.year ? " (" + esc(i.year) + ")" : ""}</span><br>
+        <span class="meta">${({movie:"Movie", show:"Show", artist:"Artist", album:"Album"})[i.kind] || ""}${i.parent ? " · " + esc(i.parent) : ""}${i.file ? " · " + esc(i.file.split(/[\\/]/).slice(-2).join(" / ")) : ""}</span></span>
+        <span style="white-space:nowrap"><button class="small primary" data-k="${esc(i.key)}" data-t="${esc(i.title)}" data-y="${esc(i.year)}" onclick="fixMatch(this.dataset.k, this.dataset.t, this.dataset.y)">Fix</button>${unm.server ? ` <a style="font-size:14px;margin-left:6px" target="_blank" rel="noopener" href="https://app.plex.tv/desktop/#!/server/${esc(unm.server)}/details?key=${encodeURIComponent("/library/metadata/" + i.key)}">Open in Plex</a>` : ""}</span></div>`).join("")}
+      ${pager("unmatched", unm.items.length)}`, `${unm.items.length} item${unm.items.length === 1 ? "" : "s"}`);
   }
   setView(my, h);
 }
@@ -470,6 +494,40 @@ async function haveAlbum(mbid, artist, title) {
           d.remove(); toast(`Marked as "${b.dataset.n}"`); render(); } catch (e) { toast(e.message); }
   });
 }
+/* Pick the right match for something Plex couldn't identify (Plex does the search, the same as its own "Fix match"). */
+async function fixMatch(key, title, year) {
+  document.getElementById("artistDlg")?.remove();
+  const d = document.createElement("div"); d.id = "artistDlg";
+  d.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:50;display:flex;align-items:flex-start;justify-content:center;padding:16px;overflow:auto";
+  d.innerHTML = `<div class="card" style="max-width:560px;width:100%"><div class="title" style="font-size:16px">What is "${esc(title)}"?</div>
+    <form id="fmForm" style="margin-top:10px">
+      <div class="field"><label class="l" for="fmTitle">Title</label><input type="text" id="fmTitle" value="${esc(title)}"></div>
+      <div class="row" style="gap:10px;align-items:flex-end"><div class="field" style="width:110px;margin-bottom:0"><label class="l" for="fmYear">Year</label><input type="text" id="fmYear" inputmode="numeric" maxlength="4" value="${esc(year)}"></div>
+        <button class="small primary" type="submit">Search</button></div></form>
+    <div id="fmBody" class="stack" style="margin-top:10px"></div>
+    <div class="actions" style="margin-top:10px"><button class="small" onclick="document.getElementById('artistDlg').remove()">Close</button></div></div>`;
+  document.body.appendChild(d);
+  d.onclick = e => { if (e.target === d) d.remove(); };
+  const go = async () => {
+    const b = $("#fmBody"); b.textContent = "Plex is searching…";
+    let r;
+    try { r = await api(`/api/plex/matches?key=${encodeURIComponent(key)}&title=${encodeURIComponent($("#fmTitle").value)}&year=${encodeURIComponent($("#fmYear").value)}`); }
+    catch (e) { b.textContent = e.message; return; }
+    b.innerHTML = r.results.length ? r.results.map((m, i) => `<div class="row" style="gap:10px;align-items:center">
+        ${m.thumb ? `<img alt="" loading="lazy" src="${esc(m.thumb.startsWith("http") ? m.thumb : thumb(m.thumb, 120))}" style="width:46px;height:69px;object-fit:cover;border-radius:6px" onerror="this.style.visibility='hidden'">` : ""}
+        <div class="grow" style="min-width:0"><div style="color:var(--text)">${esc(m.name)}${m.year ? " (" + esc(m.year) + ")" : ""}</div>${m.summary ? `<div class="meta" style="overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical">${esc(m.summary)}</div>` : ""}</div>
+        <button class="small" data-i="${i}">Use this</button></div>`).join("") : `<div class="hint">Plex found nothing. Try a shorter title, or leave the year empty.</div>`;
+    b.querySelectorAll("button[data-i]").forEach(btn => btn.onclick = async () => {
+      const m = r.results[+btn.dataset.i];
+      btn.disabled = true; btn.textContent = "Saving…";
+      try { await api("/api/plex/match", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({key, guid: m.guid, name: m.name, year: m.year})});
+            d.remove(); toast(`Plex now knows it as ${m.name}`); render(); }
+      catch (e) { toast(e.message); btn.disabled = false; btn.textContent = "Use this"; }
+    });
+  };
+  $("#fmForm").onsubmit = e => { e.preventDefault(); go(); };
+  go();
+}
 /* Two artists can share a name. This lets you say which one the folder really is. */
 async function pickArtist(folder) {
   document.getElementById("artistDlg")?.remove();
@@ -512,10 +570,103 @@ async function setStatus(mbid, status) {
   await api(`/api/releases/${mbid}`, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({status})});
   render();
 }
+const MUSIC_TABS = [["gap", "Missing albums"], ["upcoming", "Upcoming"], ["calendar", "Calendar"], ["wanted", "Later"], ["skipped", "Skipped"], ["library", "Your library"]];
+function musicChips(st) {
+  const missingCount = st ? (st.release_counts.new || 0) + (st.release_counts.gap || 0) : 0;
+  return `<div class="chips">${MUSIC_TABS.map(([k, l]) => `<button class="chip ${musicFilter === k ? "on" : ""}" onclick="musicFilter='${k}';openAdd=null;savePrefs();render()">${l}${k === "gap" && missingCount ? " " + missingCount : k === "upcoming" && st && st.release_counts.upcoming ? " " + st.release_counts.upcoming : ""}</button>`).join("")}</div>`;
+}
+/* Release calendar: a month at a time, out and announced releases from your artists */
+let calMonth = new Date().toISOString().slice(0, 7), calDay = "";
+function calGo(d) { const [y, m] = calMonth.split("-").map(Number); const t = new Date(Date.UTC(y, m - 1 + d, 1)); calMonth = t.toISOString().slice(0, 7); calDay = ""; render(); }
+async function renderCalendar(my, st) {
+  const [out, up] = await Promise.all([api("/api/releases?status=new,gap,wanted"), api("/api/releases?status=new&when=upcoming")]);
+  const all = [...up, ...out].filter(r => /^\d{4}-\d{2}-\d{2}$/.test(r.date || ""));
+  const inMonth = all.filter(r => r.date.startsWith(calMonth));
+  const byDay = {}; inMonth.forEach(r => (byDay[r.date] = byDay[r.date] || []).push(r));
+  const [y, m] = calMonth.split("-").map(Number);
+  const first = new Date(Date.UTC(y, m - 1, 1)), days = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const lead = (first.getUTCDay() + 6) % 7;   // weeks start on Monday
+  const today = new Date().toISOString().slice(0, 10);
+  let cells = Array(lead).fill(`<div></div>`);
+  for (let d = 1; d <= days; d++) {
+    const key = `${calMonth}-${String(d).padStart(2, "0")}`, list = byDay[key] || [];
+    cells.push(`<button class="calday ${list.length ? "has" : ""} ${key === today ? "today" : ""} ${key === calDay ? "on" : ""}" ${list.length ? `onclick="calDay=calDay==='${key}'?'':'${key}';render()"` : "disabled"} aria-label="${key}${list.length ? ", " + list.length + " releases" : ""}">
+      <span>${d}</span>${list.length ? `<span class="calcov" style="background-image:url('${esc(list[0].cover || `https://coverartarchive.org/release-group/${list[0].mbid}/front-250`)}')"></span>${list.length > 1 ? `<span class="calmore">+${list.length - 1}</span>` : ""}` : ""}</button>`);
+  }
+  const name = first.toLocaleDateString(undefined, {month: "long", year: "numeric", timeZone: "UTC"});
+  const shown = calDay ? (byDay[calDay] || []) : inMonth.sort((a, b) => a.date.localeCompare(b.date));
+  setView(my, `${musicChips(st)}
+    <div class="card" style="margin-bottom:12px"><div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px">
+      <button class="small" onclick="calGo(-1)" aria-label="Previous month">‹</button><b>${esc(name)}</b><button class="small" onclick="calGo(1)" aria-label="Next month">›</button></div>
+      <div class="calgrid">${["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].map(d => `<div class="calhead">${d}</div>`).join("")}${cells.join("")}</div></div>
+    <div class="small-t" style="margin:0 0 8px">${calDay ? `${esc(calDay)} · <a href="#" onclick="calDay='';render();return false">whole month</a>` : `${inMonth.length} release${inMonth.length === 1 ? "" : "s"} this month`}</div>
+    <div class="stack relgrid">${shown.length ? shown.map(releaseCard).join("") : `<div class="empty">Nothing from your artists this month.</div>`}</div>`);
+}
+/* Your library: incomplete albums, albums without a cover, artists like yours (checked monthly on the server) */
+let libTab = "incomplete";
+async function renderMusicLibrary(my, st) {
+  const L = await api("/api/music/library");
+  const p = L.progress;
+  const state = p.running ? `<span class="warn">Checking ${p.step === "similar" ? "similar artists" : "albums"} ${p.done}/${p.total}…</span>`
+    : `Last check ${esc(p.last_run || "not yet")}${p.next ? ", next " + esc(p.next) : ""} · <a href="#" onclick="event.preventDefault();api('/api/music/library/check',{method:'POST'}).then(()=>{toast('Checking your music library…');setTimeout(render,2000)})">Check now</a>`;
+  const tabs = [["incomplete", "Incomplete albums", L.incomplete.length], ["covers", "No cover", L.no_cover.length], ["low", "Low quality", L.low.length], ["similar", "Artists like yours", L.similar.length]];
+  let body = "";
+  if (libTab === "incomplete") body = L.incomplete.length ? `<div class="card">${pageOf("libinc", L.incomplete).map(a => `<div class="kv" style="padding:6px 0;gap:10px;align-items:center">
+      <span class="row" style="gap:10px;align-items:center;min-width:0">${a.thumb ? `<img alt="" loading="lazy" src="${thumb(a.thumb, 80)}" style="width:40px;height:40px;border-radius:6px;object-fit:cover">` : ""}<span style="min-width:0"><span style="color:var(--text)">${esc(a.title)}</span>${a.year ? ` <span class="muted">${esc(a.year)}</span>` : ""}<br><span class="meta">${esc(a.artist)}</span></span></span>
+      <span style="white-space:nowrap">${a.have} of ${a.expected} tracks</span></div>`).join("")}${pager("libinc", L.incomplete.length)}</div>
+      <div class="hint" style="margin-top:6px">Track counts come from Deezer. A deluxe edition there can count more tracks than the edition you have.</div>`
+    : `<div class="empty">${p.last_run ? "Every album has all its tracks." : "Not checked yet."}</div>`;
+  if (libTab === "covers") body = L.no_cover.length ? `<div class="card">${pageOf("libcov", L.no_cover).map(a => `<div class="kv" style="padding:6px 0;gap:10px;align-items:center">
+      <span style="min-width:0"><span style="color:var(--text)">${esc(a.title)}</span>${a.year ? ` <span class="muted">${esc(a.year)}</span>` : ""}<br><span class="meta">${esc(a.artist)}</span></span>
+      <button class="small" data-k="${esc(a.key)}" data-t="${esc(a.artist + " – " + a.title)}" onclick="pickCover(this.dataset.k, this.dataset.t)">Find a cover</button></div>`).join("")}${pager("libcov", L.no_cover.length)}</div>`
+    : `<div class="empty">${p.last_run ? "Every album has a cover in Plex." : "Not checked yet."}</div>`;
+  if (libTab === "low") body = L.low.length ? `<div class="card">${pageOf("liblow", L.low).map(a => `<div class="kv" style="padding:6px 0;gap:10px;align-items:center">
+      <span style="min-width:0"><span style="color:var(--text)">${esc(a.title)}</span><br><span class="meta">${esc(a.artist)}</span></span>
+      <span style="white-space:nowrap">${esc(a.codec)} ~${a.kbps} kbps</span></div>`).join("")}${pager("liblow", L.low.length)}</div>
+      <div class="hint" style="margin-top:6px">Albums where most tracks are lossy files under 192 kbps. A better copy is worth getting when you find one.</div>`
+    : `<div class="empty">${p.last_run ? "No low-quality albums." : "Not checked yet."}</div>`;
+  if (libTab === "similar") body = L.similar.length ? `<div class="stack relgrid">${pageOf("libsim", L.similar).map(a => `<div class="card rel"><div class="row">
+      <div class="cover" style="background-image:url('${esc(a.picture)}');border-radius:50%"></div>
+      <div class="grow"><div class="title">${esc(a.name)}</div>
+        <div class="meta">Because you have ${a.because.slice(0, 3).map(esc).join(", ")}${a.because.length > 3 ? ` and ${a.because.length - 3} more` : ""}</div>
+        <div class="actions">${a.link ? `<a href="${esc(a.link)}" target="_blank" rel="noopener">Listen on Deezer</a>` : ""}
+          <button class="small" data-a="${esc(a.name)}" onclick="hideSimilar(this.dataset.a)">Not interested</button></div></div></div></div>`).join("")}</div>${pager("libsim", L.similar.length)}`
+    : `<div class="empty">${p.last_run ? "No suggestions yet." : "Not checked yet."}</div>`;
+  setView(my, `${musicChips(st)}<div class="small-t" style="margin:0 0 10px">${state}</div>
+    <div class="chips">${tabs.map(([k, l, n]) => `<button class="chip ${libTab === k ? "on" : ""}" onclick="libTab='${k}';savePrefs();render()">${l} ${n}</button>`).join("")}</div>${body}`);
+}
+async function hideSimilar(name) { try { await api("/api/music/similar/hide", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({artist: name})}); render(); } catch (e) { toast(e.message); } }
+async function pickCover(key, label) {
+  document.getElementById("artistDlg")?.remove();
+  const d = document.createElement("div"); d.id = "artistDlg";
+  d.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:50;display:flex;align-items:flex-start;justify-content:center;padding:16px;overflow:auto";
+  d.innerHTML = `<div class="card" style="max-width:560px;width:100%"><div class="title" style="font-size:16px">A cover for ${esc(label)}</div>
+    <div class="hint" style="margin-top:6px">The one you pick is saved as cover.jpg in the album folder and shown in Plex.</div>
+    <div id="cvBody" style="margin-top:10px">Looking…</div>
+    <div class="actions" style="margin-top:10px"><button class="small" onclick="document.getElementById('artistDlg').remove()">Close</button></div></div>`;
+  document.body.appendChild(d);
+  d.onclick = e => { if (e.target === d) d.remove(); };
+  let r;
+  try { r = await api(`/api/music/cover-options?key=${encodeURIComponent(key)}`); } catch (e) { $("#cvBody").textContent = e.message; return; }
+  $("#cvBody").innerHTML = r.covers.length ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px">${r.covers.map((c, i) => `<button data-i="${i}" style="padding:0;background:none;text-align:left">
+      <img alt="" src="${esc(c.small)}" style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px"><div class="meta">${esc(c.title)}${c.tracks ? " · " + c.tracks + " tracks" : ""}</div></button>`).join("")}</div>`
+    : `<div class="hint">No cover found for this album.</div>`;
+  $("#cvBody").querySelectorAll("button[data-i]").forEach(b => b.onclick = async () => {
+    const c = r.covers[+b.dataset.i];
+    b.disabled = true;
+    try { const x = await api("/api/music/cover", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({key, url: c.url})});
+          d.remove(); toast(x.saved ? "Cover saved and set in Plex" : "Cover set in Plex"); render(); }
+    catch (e) { toast(e.message); b.disabled = false; }
+  });
+}
 async function renderMusic() {
   const my = seq;
   $("#heading").textContent = "Music";
   $("#actionBtn").hidden = true;
+  if (musicFilter === "calendar" || musicFilter === "library") {
+    const st = await api("/api/status").catch(() => null);
+    return musicFilter === "calendar" ? renderCalendar(my, st) : renderMusicLibrary(my, st);
+  }
   let [st, rows, skippedArtists] = await Promise.all([api("/api/status"), api(`/api/releases?status=${musicFilter === "upcoming" ? "new&when=upcoming" : musicFilter === "gap" ? "new,gap" : musicFilter}`), api("/api/skipped-artists")]);
   const rc = st.release_check;
   let sub = st.library_found ? `${st.artists} artists in your library` : `<span class="warn">No music folder found. Check Settings → Music folders.</span>`;
@@ -530,9 +681,6 @@ async function renderMusic() {
   setSub(my, sub);
   // "Missing albums" holds new releases too (the year filter shows the recent ones), so there is no separate New tab
   if (musicFilter === "new") musicFilter = "gap";
-  const missingCount = (st.release_counts.new || 0) + (st.release_counts.gap || 0);
-  const chips = [["gap", "Missing albums"], ["upcoming", "Upcoming"], ["wanted", "Later"], ["skipped", "Skipped"]]
-    .map(([k, l]) => `<button class="chip ${musicFilter === k ? "on" : ""}" onclick="musicFilter='${k}';openAdd=null;savePrefs();render()">${l}${k === "gap" && missingCount ? " " + missingCount : k === "upcoming" && st.release_counts.upcoming ? " " + st.release_counts.upcoming : ""}</button>`).join("");
   const empty = {new:"No new releases right now.", wanted:"Nothing saved for later.", skipped:"Nothing skipped.", upcoming:"No announced albums from your artists yet.", gap:"No missing albums. Older albums you don't have are listed too when Settings → Music allows it."}[musicFilter];
   const skippedBox = musicFilter === "skipped" && skippedArtists.length
     ? `<h2>Skipped artists</h2><div class="stack"><div class="card"><div class="hint" style="margin-bottom:6px">These artists are not checked for new releases.</div>${pageOf("skipart", skippedArtists).map(a =>
@@ -558,7 +706,7 @@ async function renderMusic() {
       ${years.length ? `<select onchange="this.blur();musicYear=this.value;musicMonth='';savePrefs();render()"><option value="">All years</option>${years.map(y => `<option ${y === musicYear ? "selected" : ""}>${y}</option>`).join("")}</select>` : ""}
       ${musicYear ? `<select onchange="this.blur();musicMonth=this.value;savePrefs();render()"><option value="">All months</option>${months.map(m => `<option value="${m}" ${m === musicMonth ? "selected" : ""}>${MONTHS[+m - 1] || m}</option>`).join("")}</select>` : ""}
       ${musicYear || musicArtist ? `<span class="muted">${shown.length} shown</span>` : ""}</div>` : "";
-  setView(my, `<div class="chips">${chips}</div>${musicFilter === "skipped" ? "" : kindBar}${dateBar}${skippedBox}<div class="stack relgrid">${shown.length ? pageOf("rel" + musicFilter, shown).map(releaseCard).join("") : `<div class="empty">${rows.length ? "Nothing in this month." : empty}</div>`}</div>${pager("rel" + musicFilter, shown.length)}`);
+  setView(my, `${musicChips(st)}${musicFilter === "skipped" ? "" : kindBar}${dateBar}${skippedBox}<div class="stack relgrid">${shown.length ? pageOf("rel" + musicFilter, shown).map(releaseCard).join("") : `<div class="empty">${rows.length ? "Nothing in this month." : empty}</div>`}</div>${pager("rel" + musicFilter, shown.length)}`);
 }
 
 /* ---------------- DOWNLOADS ---------------- */
@@ -807,7 +955,8 @@ async function renderSubs() {
   const films = movieTab === "movies" ? await filmsBox() : "";
 
   if (my !== seq) return;
-  const tabs = `<div class="chips">${[["movies", "Movies"], ["subs", "Subtitles"]].map(([k, l]) => `<button class="chip ${movieTab === k ? "on" : ""}" onclick="movieTab='${k}';savePrefs();render()">${l}${k === "subs" && drop && drop.waiting.length ? " " + drop.waiting.length : ""}</button>`).join("")}</div>`;
+  if (movieTab === "quality") return renderQuality(my, drop);
+  const tabs = `<div class="chips">${[["movies", "Movies"], ["subs", "Subtitles"], ["quality", "Quality"]].map(([k, l]) => `<button class="chip ${movieTab === k ? "on" : ""}" onclick="movieTab='${k}';savePrefs();render()">${l}${k === "subs" && drop && drop.waiting.length ? " " + drop.waiting.length : ""}</button>`).join("")}</div>`;
   const ae = document.activeElement;  // don't redraw while typing or picking (the page refreshes every few seconds)
   if (ae && $("#view").contains(ae) && ["INPUT", "SELECT", "TEXTAREA"].includes(ae.tagName) && ae.id !== "dirSearch") return;
   const caret = ae && ae.id === "dirSearch" ? ae.selectionStart : null;
@@ -818,6 +967,23 @@ async function renderSubs() {
     : `<div class="empty">${actTab === "done" ? "No subtitles downloaded yet." : "Nothing waiting: every search found a subtitle."}</div>`}</div>${pager("act", actRows.length)}`);
   if (caret !== null && val("dirSearch")) { val("dirSearch").focus(); val("dirSearch").setSelectionRange(caret, caret); }
   loadFilmInfo();
+}
+
+/* Duplicates and SD-only films (checked monthly on the server from what Plex knows about each file) */
+let qTab = "dups";
+async function renderQuality(my, drop) {
+  const q = await api("/api/movies/quality");
+  if (my !== seq) return;
+  const tabs = `<div class="chips">${[["movies", "Movies"], ["subs", "Subtitles"], ["quality", "Quality"]].map(([k, l]) => `<button class="chip ${movieTab === k ? "on" : ""}" onclick="movieTab='${k}';savePrefs();render()">${l}${k === "subs" && drop && drop.waiting.length ? " " + drop.waiting.length : ""}</button>`).join("")}</div>`;
+  setSub(my, q.at ? `Checked ${esc(q.at)}, every month with the music check.` : "Not checked yet. It runs every month with the music check (Music → Your library → Check now).");
+  const sub = `<div class="chips">${[["dups", "Same film twice", q.dups.length], ["sd", "Only in SD", q.sd.length]].map(([k, l, n]) => `<button class="chip ${qTab === k ? "on" : ""}" onclick="qTab='${k}';render()">${l} ${n}</button>`).join("")}</div>`;
+  const list = qTab === "dups" ? q.dups : q.sd;
+  const rows = list.length ? `<div class="card">${pageOf("q" + qTab, list).map(f => `<div style="padding:6px 0;border-bottom:1px solid var(--line)">
+      <div style="color:var(--text)">${esc(f.title)}${f.year ? ` <span class="muted">${esc(f.year)}</span>` : ""}${qTab === "sd" ? ` <span class="pill">${esc(String(f.res).toUpperCase())}</span>` : ""}</div>
+      ${f.copies.map(c => `<div class="meta" style="overflow-wrap:anywhere">${esc(String(c.res).toUpperCase())} · ${bytes(c.size)} · ${esc(c.file.split(/[\\/]/).slice(-2).join(" / "))}</div>`).join("")}</div>`).join("")}${pager("q" + qTab, list.length)}</div>
+      <div class="hint" style="margin-top:6px">${qTab === "dups" ? "Nothing is deleted by the app. Remove the copy you don't want yourself; Plex notices by itself." : "Films whose best copy is below 720p."}</div>`
+    : `<div class="empty">${q.at ? (qTab === "dups" ? "No film is here twice." : "Every film is in HD.") : "Not checked yet."}</div>`;
+  swap($("#view"), tabs + sub + rows);
 }
 
 /* ---------------- SETTINGS ---------------- */
@@ -904,6 +1070,8 @@ async function renderSettings() {
       <div class="hint">Where to look is set under <b>Subtitle sources</b> below.</div>
       <div class="field"><label class="l">Subtitle inbox folder</label><input type="text" id="sDrop" value="${esc(sb.drop_folder || "")}" placeholder="${esc(sb.drop_default || "")}">
         <div class="hint">Drop subtitle files here with any name, or the .zip / .rar they came in. The app finds the movie, renames the file and puts it next to the movie. Leave empty to use the folder shown.</div></div>
+      <div class="field"><label class="l">DeepL API key, to translate subtitles</label><input type="text" id="sDeepl" value="${esc(sb.deepl_key || "")}" autocomplete="off" style="-webkit-text-security:disc" placeholder="Empty = no translating">
+        <div class="hint">When no subtitle in one of your languages can be found, the app translates one that's already next to the movie (English first), keeping the timing. Up to 3 films per search. The free key from deepl.com allows about 8 to 10 films a month. Machine translation reads well but isn't perfect.</div></div>
     </div>
     <div class="card"><div class="title" style="font-size:15px;margin-bottom:8px">Plex</div>
       <div class="field"><label class="l">Plex address</label><input type="text" id="pUrl" value="${esc(px.url)}"></div>
@@ -923,14 +1091,18 @@ async function renderSettings() {
     <div class="hint" id="tnInfo">Checking…</div>
     <div class="actions"><button class="small" type="button" onclick="tailnetInstall()">Download helper</button><button class="small" type="button" onclick="tailnetRestart()">Connect</button></div>
     <div class="hint">Save settings first after changing anything here. It only forwards the dashboard's own port and never touches Plex.</div></div>
-  <div class="card" style="margin-top:10px"><div class="title" style="font-size:15px;margin-bottom:8px">Plex backup</div>
-    <label class="check"><input type="checkbox" id="bkOn" ${S.backup.enabled ? "checked" : ""}>Back up Plex's library database and settings</label>
+  <div class="card" style="margin-top:10px"><div class="title" style="font-size:15px;margin-bottom:8px">Phone notifications</div>
+    <div class="hint" style="margin:0 0 6px">The phone app checks every half hour and shows these as notifications. At home it asks the server directly; away from home it checks about every two hours.</div>
+    ${[["download","A download finished"],["album","New albums or singles from your artists"],["subtitle","Subtitles were found"],["plex","Something new was added to Plex"],["disk","A drive is getting full"],["summary","A short summary of the week"]].map(([k, t]) =>
+      `<label class="check"><input type="checkbox" class="alertKind" value="${k}" ${S.alerts.kinds.includes(k) ? "checked" : ""}>${t}</label>`).join("")}</div>
+  <div class="card" style="margin-top:10px"><div class="title" style="font-size:15px;margin-bottom:8px">Backup</div>
+    <label class="check"><input type="checkbox" id="bkOn" ${S.backup.enabled ? "checked" : ""}>Back up Plex's library database and settings, and this app's own settings (skips, pins, "I have it" marks, subtitle sources)</label>
     <div class="field"><label class="l">Backup folder</label><input type="text" id="bkFolder" value="${esc(S.backup.folder)}">
       <button class="small" type="button" style="margin-top:6px" onclick="openPicker('bkFolder', true)">Browse…</button></div>
     <div class="field"><label class="l">Copies to keep</label><input type="text" id="bkKeep" value="${esc(S.backup.keep)}" inputmode="numeric"></div>
     <div class="hint" id="bkInfo">Checking size…</div>
     <div class="actions"><button class="small" type="button" onclick="backupNow()">Back up now</button></div>
-    <div class="hint">Only the database and Preferences.xml are saved, not posters or other cache, so it stays small. Save settings first after changing the folder.</div></div>
+    <div class="hint">Only the databases and settings files are saved, not posters or other cache, so it stays small. Pick a folder on a different drive, so one broken disk can't take the backup with it. Save settings first after changing the folder.</div></div>
   <details class="fold" data-f="s-subtitle-sources" ${isOpen("s-subtitle-sources") ? "open" : ""}><summary><span>Subtitle sources</span></summary><div class="fbody">
   <div class="hint" style="margin:0 4px 8px">Tried from top to bottom until a subtitle is found. Use ↑ ↓ to change the order. In addresses you can use
     <code>{title}</code> <code>{year}</code> <code>{imdb}</code> <code>{lang}</code> <code>{lang_name}</code> <code>{title_slug}</code>.</div>
@@ -956,7 +1128,7 @@ async function renderSettings() {
   foldCards();
   srcOpen = null; renderSources();
   tailnetRefresh();
-  api("/api/backup").then(b => { const e = $("#bkInfo"); if (e) e.innerHTML = !b.found ? "Plex's database wasn't found on this PC."
+  api("/api/backup").then(b => { const e = $("#bkInfo"); if (e) e.innerHTML = !b.found ? "Plex's database wasn't found on this PC; only this app's settings will be backed up."
     : `One backup is about <b>${bytes(b.estimate)}</b>.` + (b.last ? ` Last: ${esc(b.last)} (${bytes(b.last_size)}), ${b.copies} kept.` : " No backup yet."); }).catch(() => {});
   api("/api/version").then(v => { const e = $("#verLine"); if (e) e.innerHTML = `Version <b>${esc(v.version)}</b>${v.installed ? " · installed with Setup" : ""}<br>${v.auto ? (v.update.at ? `Last check ${esc(v.update.at)}: ${v.update.error ? `<span class="fail">${esc(v.update.error)}</span>` : esc(v.update.result)}` : "Auto-update starts a minute after the program starts.") : "Auto-update is off."}<br>Your settings are in ${esc(v.data_folder)}`; }).catch(() => {});
 }
@@ -1010,12 +1182,13 @@ async function saveSettings(ev) {
     music: { mode: mode("music"), custom: val("musicFolders").value, download_folders: val("dlFolders").value,
              exclude: [...document.querySelectorAll(".exc-music:not(:checked)")].map(x => x.value), shown: [...document.querySelectorAll(".exc-music")].map(x => x.value), lookback_days: val("lookback").value, catalog_gaps: val("catGaps").checked, sources: [...document.querySelectorAll(".msrc:checked")].map(x => x.value), release_types: [...document.querySelectorAll(".rtype:checked")].map(x => x.value) },
     movies: { mode: mode("movies"), custom: val("moviesFolders").value, exclude: [...document.querySelectorAll(".exc-movies:not(:checked)")].map(x => x.value), shown: [...document.querySelectorAll(".exc-movies")].map(x => x.value) },
-    subtitles: { enabled: val("sEnabled").checked, languages: val("sLang").value, ...(val("sDrop") ? { drop_folder: val("sDrop").value } : {}) },
+    subtitles: { enabled: val("sEnabled").checked, languages: val("sLang").value, ...(val("sDrop") ? { drop_folder: val("sDrop").value } : {}), ...(val("sDeepl") ? { deepl_key: val("sDeepl").value } : {}) },
     qbittorrent: { engine: val("qEnabled").checked ? "qbittorrent" : "builtin", enabled: val("qEnabled").checked, url: val("qUrl").value, username: val("qUser").value, password: val("qPass").value, save_path: val("qSave").value, movie_path: val("qMovie").value, upload_limit_kb: val("qUp").value },
     updates: { auto: val("updAuto").checked },
     tailnet: { enabled: val("tnOn").checked, mode: document.querySelector("input[name=tnMode]:checked").value, name: val("tnName").value, authkey: val("tnKey").value, helper_url: val("tnUrl").value },
     backup: { enabled: val("bkOn").checked, folder: val("bkFolder").value, keep: val("bkKeep").value, every_days: 7 },
     plex: { url: val("pUrl").value, token: val("pToken").value },
+    alerts: { kinds: [...document.querySelectorAll(".alertKind:checked")].map(x => x.value) },
     system: { drives: val("drives").value.split(",").map(x => x.trim()).filter(Boolean) },
   };
   try {
@@ -1183,8 +1356,8 @@ function selectTab(name) {
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 const start = location.hash.slice(1);
 /* what you had selected (music filter, carousel tab...) is remembered in this browser, also across app updates */
-function loadPrefs() { try { const p = JSON.parse(localStorage.getItem("sa.ui") || "{}"); if (p.musicFilter) musicFilter = p.musicFilter; if (p.recTab) recTab = p.recTab; if (p.histTab) histTab = p.histTab; if (!p.v2) musicFilter = "gap"; if (p.musicArtist) musicArtist = p.musicArtist; if (p.musicYear) musicYear = p.musicYear; if (p.movieTab) movieTab = p.movieTab; if (p.musicKind) musicKind = p.musicKind; if (p.filmCountry) filmCountry = p.filmCountry; if (p.actTab) actTab = p.actTab; if (p.musicMonth) musicMonth = p.musicMonth; } catch (e) {} }
-function savePrefs() { try { localStorage.setItem("sa.ui", JSON.stringify({v2: 1, musicFilter, recTab, histTab, musicYear, musicMonth, movieTab, actTab, musicKind, filmCountry, musicArtist})); } catch (e) {} }
+function loadPrefs() { try { const p = JSON.parse(localStorage.getItem("sa.ui") || "{}"); if (p.musicFilter) musicFilter = p.musicFilter; if (p.recTab) recTab = p.recTab; if (p.histTab) histTab = p.histTab; if (!p.v2) musicFilter = "gap"; if (p.musicArtist) musicArtist = p.musicArtist; if (p.musicYear) musicYear = p.musicYear; if (p.movieTab) movieTab = p.movieTab; if (p.musicKind) musicKind = p.musicKind; if (p.filmCountry) filmCountry = p.filmCountry; if (p.actTab) actTab = p.actTab; if (p.musicMonth) musicMonth = p.musicMonth; if (p.libTab) libTab = p.libTab; } catch (e) {} }
+function savePrefs() { try { localStorage.setItem("sa.ui", JSON.stringify({v2: 1, musicFilter, recTab, histTab, musicYear, musicMonth, movieTab, actTab, musicKind, filmCountry, musicArtist, libTab})); } catch (e) {} }
 loadPrefs();
 if (["server", "music", "downloads", "subs", "settings"].includes(start)) selectTab(start);
 else document.body.classList.add("on-server");

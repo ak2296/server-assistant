@@ -8,7 +8,7 @@ from pathlib import Path
 
 import requests
 
-from . import subsources
+from . import subsources, translate
 from .db import DB
 
 log = logging.getLogger("subtitles")
@@ -16,7 +16,8 @@ log = logging.getLogger("subtitles")
 API = "https://api.opensubtitles.com/api/v1"
 VIDEO_EXT = {".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv", ".ts", ".m2ts", ".mpg", ".mpeg", ".webm"}
 SUB_EXT = {".srt", ".ass", ".ssa", ".sub", ".vtt"}
-RETRY_AFTER = timedelta(days=7)  # don't search again for a film with no subs for a week
+RETRY_AFTER = timedelta(days=7)
+MAX_TRANSLATE = 3      # translated subtitles per run at most (the free DeepL key has a monthly limit)  # don't search again for a film with no subs for a week
 
 
 def movie_hash(path: Path) -> str:
@@ -146,12 +147,13 @@ def find_one(movie: subsources.Movie, lang: str, sources: list, blocked: dict, t
     return None, notes
 
 
-def run(db: DB, cfg: dict, sources_conf: list[dict], plex=None) -> int:
+def run(db: DB, cfg: dict, sources_conf: list[dict], plex=None, only: list[Path] | None = None, info: dict | None = None) -> int:
+    """only: just these video files (a movie Plex has just added), with info = {lower-case path: title/year/imdb} from Plex."""
     s = cfg["subtitles"]
     if not s.get("enabled"):
         return 0
     todo = []
-    for video in find_videos(s.get("roots", [])):
+    for video in (only if only is not None else find_videos(s.get("roots", []))):
         for lang in s["languages"]:
             if has_subtitle(video, lang):
                 continue
@@ -163,8 +165,8 @@ def run(db: DB, cfg: dict, sources_conf: list[dict], plex=None) -> int:
     if not todo:
         return 0
 
-    index = {}
-    if plex is not None and plex.configured:
+    index = dict(info or {})
+    if not index and plex is not None and plex.configured:
         try:
             index = plex.movie_index()
         except Exception as e:
@@ -176,6 +178,8 @@ def run(db: DB, cfg: dict, sources_conf: list[dict], plex=None) -> int:
         return 0
     blocked: dict[str, str] = {}
     got = 0
+    key = (s.get("deepl_key") or "").strip()
+    translated, quota_note = 0, ""
     for video, lang in todo:
         if got >= int(s["max_downloads_per_run"]):
             break
@@ -184,6 +188,20 @@ def run(db: DB, cfg: dict, sources_conf: list[dict], plex=None) -> int:
         movie = make_movie(video, index)
         result, notes = find_one(movie, lang, sources, blocked)
         if not result:
+            if key and translated < MAX_TRANSLATE and not quota_note:   # none to be found: translate one that's there
+                try:
+                    got_t = translate.translate_for(video, lang, key)
+                    if got_t:
+                        db.log_subtitle(video, lang, "downloaded", f"translated from {got_t[1]} by DeepL (none found online)")
+                        translated += 1
+                        got += 1
+                        continue
+                except translate.QuotaUsed as e:
+                    quota_note = str(e)
+                except Exception as e:
+                    notes.append(f"translation failed: {str(e)[:100]}")
+            if quota_note:
+                notes.append(quota_note)
             db.log_subtitle(video, lang, "not_found", "; ".join(notes)[:300])
             continue
         data, ext, src_name, release = result

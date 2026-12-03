@@ -47,6 +47,10 @@ final class Tailnet {
         }).start();
     }
 
+    static boolean running() {
+        return PROC != null;
+    }
+
     void stop() {
         Process p = PROC;
         PROC = null;

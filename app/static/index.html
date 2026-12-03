@@ -516,7 +516,7 @@ async function renderMusic() {
   const my = seq;
   $("#heading").textContent = "Music";
   $("#actionBtn").hidden = true;
-  let [st, rows, skippedArtists] = await Promise.all([api("/api/status"), api(`/api/releases?status=${musicFilter === "upcoming" ? "new&when=upcoming" : musicFilter}`), api("/api/skipped-artists")]);
+  let [st, rows, skippedArtists] = await Promise.all([api("/api/status"), api(`/api/releases?status=${musicFilter === "upcoming" ? "new&when=upcoming" : musicFilter === "gap" ? "new,gap" : musicFilter}`), api("/api/skipped-artists")]);
   const rc = st.release_check;
   let sub = st.library_found ? `${st.artists} artists in your library` : `<span class="warn">No music folder found. Check Settings → Music folders.</span>`;
   if (rc.running) sub += ` · checking ${rc.done}/${rc.total}${rc.current ? " (" + esc(rc.current) + ")" : ""}…`;
@@ -528,9 +528,12 @@ async function renderMusic() {
   const amb = st.ambiguous_artists || [];
   if (amb.length) sub += `<br><span class="warn">${amb.length} artist${amb.length === 1 ? " shares its name" : "s share their names"} with others: </span>` + amb.map(a => `<a href="#" data-a="${esc(a)}" onclick="pickArtist(this.dataset.a); return false">${esc(a)}</a>`).join(", ");
   setSub(my, sub);
-  const chips = [["gap", "Missing albums"], ["new", "New"], ["upcoming", "Upcoming"], ["wanted", "Later"], ["skipped", "Skipped"]]
-    .map(([k, l]) => `<button class="chip ${musicFilter === k ? "on" : ""}" onclick="musicFilter='${k}';openAdd=null;render()">${l}${(k === "new" || k === "gap" || k === "upcoming") && st.release_counts[k] ? " " + st.release_counts[k] : ""}</button>`).join("");
-  const empty = {new:"No new releases right now.", wanted:"Nothing saved for later.", skipped:"Nothing skipped.", upcoming:"No announced albums from your artists yet.", gap:"No missing albums found. Turn this on in Settings → Music."}[musicFilter];
+  // "Missing albums" holds new releases too (the year filter shows the recent ones), so there is no separate New tab
+  if (musicFilter === "new") musicFilter = "gap";
+  const missingCount = (st.release_counts.new || 0) + (st.release_counts.gap || 0);
+  const chips = [["gap", "Missing albums"], ["upcoming", "Upcoming"], ["wanted", "Later"], ["skipped", "Skipped"]]
+    .map(([k, l]) => `<button class="chip ${musicFilter === k ? "on" : ""}" onclick="musicFilter='${k}';openAdd=null;savePrefs();render()">${l}${k === "gap" && missingCount ? " " + missingCount : k === "upcoming" && st.release_counts.upcoming ? " " + st.release_counts.upcoming : ""}</button>`).join("");
+  const empty = {new:"No new releases right now.", wanted:"Nothing saved for later.", skipped:"Nothing skipped.", upcoming:"No announced albums from your artists yet.", gap:"No missing albums. Older albums you don't have are listed too when Settings → Music allows it."}[musicFilter];
   const skippedBox = musicFilter === "skipped" && skippedArtists.length
     ? `<h2>Skipped artists</h2><div class="stack"><div class="card"><div class="hint" style="margin-bottom:6px">These artists are not checked for new releases.</div>${pageOf("skipart", skippedArtists).map(a =>
         `<div class="row" style="justify-content:space-between;gap:8px;padding:4px 0"><span>${esc(a)}</span><button class="small" data-a="${esc(a)}" onclick="unskipArtist(this.dataset.a)">Remove</button></div>`).join("")}${pager("skipart", skippedArtists.length)}</div></div><h2>Skipped releases</h2>` : "";

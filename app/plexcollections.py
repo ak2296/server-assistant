@@ -21,7 +21,7 @@ from .db import now
 log = logging.getLogger("collections")
 
 KINDS = {"director": "director_collections", "country": "country_collections"}
-SHOW_ITEMS = 2      # collectionMode: keep the films visible in the library too
+HIDE_COLLECTION = 0  # collectionMode: the collection shows only in the Collections tab; the Library view keeps showing just the films
 COLLECTION = 18     # Plex's item type number for collections
 SORT_PREFIX = {"director": "1", "country": "2"}
 FLAG_URL = "https://flagcdn.com/w1280/{code}.png"
@@ -105,15 +105,21 @@ class Collections:
         key = str(md.get("ratingKey") or "")
         if key:
             try:
-                self.plex.s.put(f"{self.plex.url}/library/metadata/{key}/prefs", params={"collectionMode": SHOW_ITEMS}, timeout=10)
+                self.plex.s.put(f"{self.plex.url}/library/metadata/{key}/prefs", params={"collectionMode": HIDE_COLLECTION}, timeout=10)
             except Exception:
                 pass
         return key
 
     # ---------- sort names and flag posters (once per collection) ----------
     def _finish(self):
-        for r in self.db.query("SELECT * FROM plex_collections WHERE rating_key NOT LIKE 'gone:%' AND (COALESCE(sorted,0)=0 OR (kind='country' AND COALESCE(poster,0)=0))"):
+        for r in self.db.query("SELECT * FROM plex_collections WHERE rating_key NOT LIKE 'gone:%' AND (COALESCE(sorted,0)=0 OR COALESCE(hidden,0)=0 OR (kind='country' AND COALESCE(poster,0)=0))"):
             key = r["rating_key"]
+            if not r["hidden"]:   # collections made by 1.5.38-1.5.41 showed in the Library view too
+                try:
+                    self.plex.s.put(f"{self.plex.url}/library/metadata/{key}/prefs", params={"collectionMode": HIDE_COLLECTION}, timeout=10).raise_for_status()
+                    self.db.execute("UPDATE plex_collections SET hidden=1 WHERE rating_key=?", (key,))
+                except Exception as e:
+                    log.info("Hiding %s from the Library view: %s", r["tag"], e)
             if not r["sorted"]:
                 try:
                     self.plex.s.put(f"{self.plex.url}/library/sections/{r['section']}/all", timeout=15,

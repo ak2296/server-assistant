@@ -69,6 +69,9 @@ class State:
         self.kick_releases = threading.Event()
         self.kick_subs = threading.Event()
         self.kick_drop = threading.Event()
+        self.schedule = Schedule(DATA / "schedule.json")
+        if self.db.query("SELECT COUNT(*) n FROM movie_subs")[0]["n"]:   # results already there: no rerun at this start
+            self.schedule.seed(["subtitle_search", "subtitle_files", "folder_walk", "movie_list"])
         self.release_full = threading.Event()   # "Check now": every artist
         self.release_queue: set[str] = set()     # just these artists (one you picked or brought back)
 
@@ -146,6 +149,56 @@ state: State | None = None
 
 
 RELEASE_EVERY_DAYS = 10
+VIDEO_EVERY_DAYS = 10   # walking the movie folders, the subtitle search and the subtitle-file check
+
+
+class Schedule:
+    """When each heavy background job last ran, kept in DATA\\schedule.json, so a restart or an update doesn't start them
+    all again. Everyone viewing the dashboard only reads the stored results."""
+    def __init__(self, path: Path):
+        self.path, self.lock = path, threading.Lock()
+        try:
+            self.data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            self.data = {}
+
+    def last(self, job: str) -> float:
+        return float(self.data.get(job, 0))
+
+    def wait_s(self, job: str, every_s: float) -> float:
+        return max(0.0, self.last(job) + every_s - time.time())
+
+    def done(self, job: str):
+        with self.lock:
+            self.data[job] = time.time()
+            try:
+                self.path.write_text(json.dumps(self.data), encoding="utf-8")
+            except OSError:
+                pass
+
+    def seed(self, jobs: list[str]):
+        """First start with this version on a PC that already has results: count them as just done."""
+        with self.lock:
+            for j in jobs:
+                self.data.setdefault(j, time.time())
+            try:
+                self.path.write_text(json.dumps(self.data), encoding="utf-8")
+            except OSError:
+                pass
+
+
+def _wait_due(st: State, job: str, every_s: float, kick: threading.Event | None = None):
+    """Sleep until the job is due, or until someone presses its button (kick)."""
+    while not st.stop.is_set():
+        left = st.schedule.wait_s(job, every_s)
+        if left <= 0:
+            return
+        if kick is not None:
+            if kick.wait(min(left, 3600)):
+                kick.clear()
+                return
+        else:
+            st.stop.wait(min(left, 3600))
 
 
 def _release_loop(st: State):
@@ -196,17 +249,22 @@ def _release_loop(st: State):
 
 
 def _subs_loop(st: State):
-    every = float(st.cfg["subtitles"]["check_every_hours"]) * 3600
+    """Subtitle search over all movie folders: every 10 days (or when Check now is pressed, or a subtitle was put aside)."""
+    if st.schedule.last("subtitle_search") and not st.subs_progress.get("last_run"):
+        st.subs_progress["last_run"] = time.strftime("%Y-%m-%d %H:%M", time.localtime(st.schedule.last("subtitle_search")))
     while not st.stop.is_set():
+        st.subs_progress["next"] = time.strftime("%Y-%m-%d", time.localtime(st.schedule.last("subtitle_search") + VIDEO_EVERY_DAYS * 86400))
+        _wait_due(st, "subtitle_search", VIDEO_EVERY_DAYS * 86400, st.kick_subs)
+        if st.stop.is_set():
+            break
         st.subs_progress["running"] = True
         try:
             n = subtitles.run(st.db, st.cfg, st.sources, st.plex)
             st.subs_progress["last_count"] = n
         except Exception:
             log.exception("Subtitle run crashed")
+        st.schedule.done("subtitle_search")
         st.subs_progress.update(running=False, last_run=time.strftime("%Y-%m-%d %H:%M"))
-        st.kick_subs.wait(every)
-        st.kick_subs.clear()
 
 
 def _subdrop_loop(st: State):
@@ -222,14 +280,15 @@ def _subdrop_loop(st: State):
 
 
 def _subcheck_loop(st: State):
-    """Subtitles already next to your movies: checked 5 minutes after start, then every 12 hours (only new or changed files).
-    All in the background: nothing to look at in the app."""
-    st.stop.wait(300)
+    """Subtitles already next to your movies: every 10 days (only new or changed files). All in the background."""
     while not st.stop.is_set():
+        _wait_due(st, "subtitle_files", VIDEO_EVERY_DAYS * 86400)
+        if st.stop.is_set():
+            break
         st.subcheck.cfg = st.cfg
         if st.cfg["subtitles"].get("enabled", True):
             st.subcheck.run()
-        st.stop.wait(12 * 3600)
+        st.schedule.done("subtitle_files")
 
 
 def _films_loop(st: State):
@@ -268,18 +327,20 @@ def _plex_library_loop(st: State):
                 releases.PLEX_ALBUMS = st.plex.music_albums()
             except Exception as e:
                 log.info("Couldn't read albums from Plex: %s", e)
-            if n % 2 == 0:  # walks the library folders: every 6 hours, and only when the PC isn't busy
+            if st.schedule.wait_s("folder_walk", VIDEO_EVERY_DAYS * 86400) <= 0:  # walks the library folders: every 10 days, when the PC isn't busy
                 try:
                     for _ in range(6):
                         if psutil.cpu_percent(interval=1) < 50:
                             break
                         st.stop.wait(300)
                     st.unseen.run()
+                    st.schedule.done("folder_walk")
                 except Exception:
                     log.exception("Check for new files crashed")
-            if n % 4 == 0:  # walks every movie: only every 12 hours
+            if st.schedule.wait_s("movie_list", VIDEO_EVERY_DAYS * 86400) <= 0:  # every movie's subtitles in Plex: every 10 days
                 try:
                     st.subscan.run()
+                    st.schedule.done("movie_list")
                 except Exception:
                     log.exception("Subtitle scan crashed")
         n += 1
@@ -658,7 +719,10 @@ def subtitle_gaps():
 
 @app.post("/api/library/scan-subtitles")
 def scan_subtitles_now():
-    threading.Thread(target=state.subscan.run, daemon=True).start()
+    def go():
+        state.subscan.run()
+        state.schedule.done("movie_list")
+    threading.Thread(target=go, daemon=True).start()
     return {"ok": True}
 
 
@@ -1366,7 +1430,7 @@ import io
 import subprocess
 import zipfile
 
-UPDATE_KEEP_TOP = {"release_check.json", "config.toml", "config.toml.bak", "subtitle_sources.json", "installed.flag", "server.log", "server.old.log",
+UPDATE_KEEP_TOP = {"release_check.json", "schedule.json", "config.toml", "config.toml.bak", "subtitle_sources.json", "installed.flag", "server.log", "server.old.log",
                    "unseen_ignore.json", "unseen.json", "plex_folders.json", "torrents.json", "subtitle_inbox.json"}
 UPDATE_SKIP_TOP_DIRS = ("safety/", "qbittorrent/", "downloads/", "backups/", "tools/", "Subtitle inbox/", "subtitle-backups/")
 UPDATE_SKIP_DIRS = (".venv/", "__pycache__/", "android-source/", "desktop-app/", "installer/")

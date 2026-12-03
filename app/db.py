@@ -108,6 +108,11 @@ class DB:
                 self.conn.execute(f"ALTER TABLE releases ADD COLUMN {col} TEXT")
             except sqlite3.OperationalError:
                 pass
+        for col in ("sorted", "poster"):   # plex_collections: sort name set / flag poster made (1 done, -1 no flag)
+            try:
+                self.conn.execute(f"ALTER TABLE plex_collections ADD COLUMN {col} INTEGER DEFAULT 0")
+            except sqlite3.OperationalError:
+                pass
         try:
             self.conn.execute("ALTER TABLE movie_subs ADD COLUMN duration INTEGER")   # movie length in ms (from Plex)
         except sqlite3.OperationalError:

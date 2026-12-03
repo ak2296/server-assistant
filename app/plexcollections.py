@@ -4,9 +4,16 @@ They're Plex *smart* collections: Plex fills and updates them by itself as films
 to create a collection once, when a director or country first reaches the minimum number of films. A collection you
 delete in Plex is remembered and never made again. Every film stays visible in the library as before (each collection
 is set to "show this collection and its items")."""
+import io
 import logging
+import os
+import sys
 import threading
 import time
+
+import requests
+
+from . import countries
 
 from .db import now
 
@@ -14,6 +21,9 @@ log = logging.getLogger("collections")
 
 KINDS = {"director": "director_collections", "country": "country_collections"}
 SHOW_ITEMS = 2      # collectionMode: keep the films visible in the library too
+COLLECTION = 18     # Plex's item type number for collections
+SORT_PREFIX = {"director": "1", "country": "2"}
+FLAG_URL = "https://flagcdn.com/w1280/{code}.png"
 
 
 class Collections:
@@ -79,6 +89,7 @@ class Collections:
                         titles.add(tag.strip().lower())
                         made += 1
                         time.sleep(0.3)   # gentle with Plex
+        self._finish()
         self.last.update(at=time.strftime("%Y-%m-%d %H:%M"), made=made, error="")
         if made:
             log.info("Made %d new collections in Plex", made)
@@ -97,3 +108,74 @@ class Collections:
             except Exception:
                 pass
         return key
+
+    # ---------- sort names and flag posters (once per collection) ----------
+    def _finish(self):
+        for r in self.db.query("SELECT * FROM plex_collections WHERE rating_key NOT LIKE 'gone:%' AND (COALESCE(sorted,0)=0 OR (kind='country' AND COALESCE(poster,0)=0))"):
+            key = r["rating_key"]
+            if not r["sorted"]:
+                try:
+                    self.plex.s.put(f"{self.plex.url}/library/sections/{r['section']}/all", timeout=15,
+                                    params={"type": COLLECTION, "id": key, "titleSort.value": f"{SORT_PREFIX.get(r['kind'], '3')} {r['tag']}",
+                                            "titleSort.locked": 1}).raise_for_status()
+                    self.db.execute("UPDATE plex_collections SET sorted=1 WHERE rating_key=?", (key,))
+                except Exception as e:
+                    log.info("Sort name for %s: %s", r["tag"], e)
+            if r["kind"] == "country" and not r["poster"]:
+                code = countries.code(r["tag"])
+                done = -1   # no flag for this name (e.g. Soviet Union): keep Plex's own poster
+                if code:
+                    try:
+                        img = requests.get(FLAG_URL.format(code=code), timeout=20)
+                        img.raise_for_status()
+                        r2 = self.plex.s.post(f"{self.plex.url}/library/metadata/{key}/posters", data=flag_poster(img.content, r["tag"]), timeout=30)
+                        r2.raise_for_status()
+                        done = 1
+                    except Exception as e:
+                        log.info("Flag poster for %s: %s", r["tag"], e)
+                        continue   # try again next time
+                self.db.execute("UPDATE plex_collections SET poster=? WHERE rating_key=?", (done, key))
+            time.sleep(0.3)
+
+
+def _font(size: int):
+    from PIL import ImageFont
+    names = ["segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"]
+    dirs = [os.path.join(os.environ.get("WINDIR", "C:\\Windows"), "Fonts")] if sys.platform == "win32" else \
+        ["/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/TTF", "/Library/Fonts"]
+    for d in dirs:
+        for n in names:
+            p = os.path.join(d, n)
+            if os.path.exists(p):
+                return ImageFont.truetype(p, size)
+    try:
+        return ImageFont.load_default(size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def flag_poster(flag_png: bytes, name: str) -> bytes:
+    """A 1000x1500 poster: the flag in the middle on a dark background, the country's name under it."""
+    from PIL import Image, ImageDraw
+    W, H = 1000, 1500
+    poster = Image.new("RGB", (W, H), (24, 26, 29))
+    flag = Image.open(io.BytesIO(flag_png)).convert("RGBA")
+    fw = 800
+    fh = round(flag.height * fw / flag.width)
+    if fh > 620:                      # tall or square flags (Nepal, Switzerland): limit the height instead
+        fh = 620
+        fw = round(flag.width * fh / flag.height)
+    flag = flag.resize((fw, fh), Image.LANCZOS)
+    top = (H - fh) // 2 - 90
+    d = ImageDraw.Draw(poster)
+    d.rounded_rectangle(((W - fw) // 2 - 3, top - 3, (W + fw) // 2 + 2, top + fh + 2), radius=10, fill=(60, 63, 68))   # thin edge, so white flags show
+    poster.paste(flag, ((W - fw) // 2, top), flag)
+    size = 86
+    font = _font(size)
+    while d.textlength(name, font=font) > W - 120 and size > 40:
+        size -= 6
+        font = _font(size)
+    d.text((W // 2, top + fh + 110), name, font=font, fill=(236, 236, 236), anchor="mm")
+    out = io.BytesIO()
+    poster.save(out, "JPEG", quality=90)
+    return out.getvalue()

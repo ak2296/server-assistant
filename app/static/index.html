@@ -301,8 +301,11 @@ async function renderServer() {
         <span style="white-space:nowrap"><span class="dot" style="background:${col[i.state]}"></span>${esc(i.name)}</span><span style="text-align:right">${esc(i.text)}</span></div>`).join("");
     const jobs = hl.jobs.map(j => `<div style="padding:4px 0"><div style="color:var(--text)">${esc(j.name)}</div>
         <div class="meta">${j.running ? `<span class="warn">Running now</span>` : `Last ${esc(j.last)}${j.next ? " · next " + esc(j.next) : ""}`}${j.error ? ` · <span class="warn">${esc(j.error)}</span>` : ""}</div></div>`).join("");
-    h += fold("health", "Health", rows + `<div class="small-t" style="margin:10px 0 4px">Background jobs on the server</div>${jobs}`,
-      bad.length ? `<span class="warn">${bad.length} need${bad.length === 1 ? "s" : ""} a look</span>` : "All good", bad.length > 0);
+    // closed by default: one dot per part on the bar, and what needs a look (or "All good")
+    const dots = hl.items.map(i => `<span class="dot" title="${esc(i.name)}: ${esc(i.text)}" style="background:${col[i.state]};margin:0 0 0 4px"></span>`).join("");
+    const short = {"Live updates from Plex": "Live updates", "Away from home": "Away", "Disk space": "Disk", "App updates": "Updates"};
+    const meta = bad.length ? `<span class="warn">${bad.map(i => esc(short[i.name] || i.name)).join(", ")}</span>` : "All good";
+    h += fold("health", `Health <span aria-hidden="true" style="margin-left:4px">${dots}</span>`, rows + `<div class="small-t" style="margin:10px 0 4px">Background jobs on the server</div>${jobs}`, meta, false);
   }
   if (sum) h += `<h2>This week</h2><div class="card"><div class="kv" style="gap:14px;flex-wrap:wrap">
       <span><b style="color:var(--text)">${sum.plays}</b> plays by ${sum.viewers} ${sum.viewers === 1 ? "person" : "people"}</span><span><b style="color:var(--text)">${sum.added}</b> added to Plex</span>

@@ -7,6 +7,7 @@ is set to "show this collection and its items")."""
 import io
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -122,20 +123,48 @@ class Collections:
                 except Exception as e:
                     log.info("Sort name for %s: %s", r["tag"], e)
             if r["kind"] == "country" and not r["poster"]:
-                code = countries.code(r["tag"])
-                done = -1   # no flag for this name (e.g. Soviet Union): keep Plex's own poster
-                if code:
-                    try:
-                        img = requests.get(FLAG_URL.format(code=code), timeout=20)
-                        img.raise_for_status()
-                        r2 = self.plex.s.post(f"{self.plex.url}/library/metadata/{key}/posters", data=flag_poster(img.content, r["tag"]), timeout=30)
+                try:
+                    png = find_flag(r["tag"])
+                    done = -1   # no flag anywhere for this name: keep Plex's own poster
+                    if png:
+                        r2 = self.plex.s.post(f"{self.plex.url}/library/metadata/{key}/posters", data=flag_poster(png, r["tag"]), timeout=30)
                         r2.raise_for_status()
                         done = 1
-                    except Exception as e:
-                        log.info("Flag poster for %s: %s", r["tag"], e)
-                        continue   # try again next time
+                except Exception as e:
+                    log.info("Flag poster for %s: %s", r["tag"], e)
+                    continue   # network trouble: try again next time
                 self.db.execute("UPDATE plex_collections SET poster=? WHERE rating_key=?", (done, key))
             time.sleep(0.3)
+
+
+WIKI = "https://en.wikipedia.org/api/rest_v1/page/summary/"
+HEADERS = {"User-Agent": "ServerAssistant/1.0 (home media server; flag posters)"}
+
+
+def find_flag(name: str) -> bytes | None:
+    """The flag as a picture: flagcdn.com by country code, or for countries that no longer exist (Soviet Union,
+    Yugoslavia, East Germany...) the main picture of Wikipedia's article about that flag. None = no flag found."""
+    code = countries.code(name)
+    if code:
+        r = requests.get(FLAG_URL.format(code=code), headers=HEADERS, timeout=20)
+        if r.ok:
+            return r.content
+    for title in countries.wiki_titles(name):
+        s = requests.get(WIKI + title, headers=HEADERS, timeout=20)
+        if s.status_code == 404:
+            continue
+        s.raise_for_status()
+        d = s.json()
+        thumb = (d.get("thumbnail") or {}).get("source", "")
+        if d.get("type") == "disambiguation" or not thumb:
+            continue
+        big = re.sub(r"/\d+px-", "/1280px-", thumb)   # a larger picture of the same flag (a PNG made from the SVG)
+        img = requests.get(big, headers=HEADERS, timeout=20)
+        if not img.ok:
+            img = requests.get(thumb, headers=HEADERS, timeout=20)
+        if img.ok and img.content[:4] in (b"\x89PNG", b"\xff\xd8\xff\xe0", b"\xff\xd8\xff\xe1", b"GIF8"):
+            return img.content
+    return None
 
 
 def _font(size: int):

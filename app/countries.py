@@ -1,5 +1,5 @@
-"""Country names as Plex writes them -> flag codes (ISO 3166, flagcdn.com). Historical countries
-(Soviet Union, Yugoslavia, Czechoslovakia, East Germany) have no flag there and keep Plex's own poster."""
+"""Country names as Plex writes them -> flag codes (ISO 3166, flagcdn.com). Countries that no longer exist
+(Soviet Union, Yugoslavia, East Germany...) have no code there: their flag comes from the Wikipedia article about it."""
 import re
 import unicodedata
 
@@ -467,8 +467,30 @@ CODES = {
     "zimbabwe": "zw",
 }
 
+CODES.update({"czechoslovakia": "cz"})   # the Czech flag is the Czechoslovak one
 
-def code(name: str) -> str:
+# countries that no longer exist: the Wikipedia article whose main picture is the flag
+OLD = {
+    "soviet union": "Flag_of_the_Soviet_Union", "ussr": "Flag_of_the_Soviet_Union", "union of soviet socialist republics": "Flag_of_the_Soviet_Union",
+    "yugoslavia": "Flag_of_Yugoslavia", "socialist federal republic of yugoslavia": "Flag_of_Yugoslavia", "sfr yugoslavia": "Flag_of_Yugoslavia",
+    "federal republic of yugoslavia": "Flag_of_Serbia_and_Montenegro", "serbia and montenegro": "Flag_of_Serbia_and_Montenegro",
+    "east germany": "Flag_of_East_Germany", "german democratic republic": "Flag_of_East_Germany", "gdr": "Flag_of_East_Germany",
+    "zaire": "Flag_of_Zaire", "rhodesia": "Flag_of_Rhodesia", "netherlands antilles": "Flag_of_the_Netherlands_Antilles",
+}
+
+
+def _key(name: str) -> str:
     t = unicodedata.normalize("NFKD", name or "")
     t = "".join(c for c in t if not unicodedata.combining(c))
-    return CODES.get(re.sub(r"[^a-z]+", " ", t.lower()).strip(), "")
+    return re.sub(r"[^a-z]+", " ", t.lower()).strip()
+
+
+def wiki_titles(name: str) -> list[str]:
+    """Wikipedia articles to take the flag from when there's no flag code (known old countries first, then a guess)."""
+    out = [OLD[_key(name)]] if _key(name) in OLD else []
+    base = (name or "").strip().replace(" ", "_")
+    return out + [f"Flag_of_{base}", f"Flag_of_the_{base}"]
+
+
+def code(name: str) -> str:
+    return CODES.get(_key(name), "")

@@ -493,8 +493,16 @@ def default_sources(old_subs_conf: dict | None = None) -> list[dict]:
     return out
 
 
+KEEP_SPACES = ("password", "headers")
+
+
+def tidy(conf: dict) -> dict:
+    """Pasted keys often bring a tab, space or line break along (copied from a web page): drop them."""
+    return {k: v.strip() if isinstance(v, str) and k not in KEEP_SPACES else v for k, v in conf.items()}
+
+
 def build(conf: dict, session: requests.Session, trace: list | None = None) -> Source:
-    conf = dict(conf)
+    conf = tidy(conf)
     if conf.get("base_url"):
         conf["search_url"] = conf.get("search_url", "").replace("{base_url}", conf["base_url"].rstrip("/"))
     cls = TYPES.get(conf.get("type"), Website)

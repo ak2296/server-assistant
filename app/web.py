@@ -1958,7 +1958,7 @@ class SourcesBody(BaseModel):
 def save_subsources(body: SourcesBody):
     clean = []
     for i, src in enumerate(body.sources):
-        src = _unmask(src)
+        src = subsources.tidy(_unmask(src))
         src.setdefault("id", f"s{int(time.time() * 1000)}{i}")
         if src.get("type") not in subsources.TYPES:
             raise HTTPException(400, f"Unknown source type: {src.get('type')}")

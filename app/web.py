@@ -69,6 +69,8 @@ class State:
         self.kick_releases = threading.Event()
         self.kick_subs = threading.Event()
         self.kick_drop = threading.Event()
+        self.release_full = threading.Event()   # "Check now": every artist
+        self.release_queue: set[str] = set()     # just these artists (one you picked or brought back)
 
 
     def resolve_paths(self, fetch: bool = True):
@@ -143,18 +145,54 @@ class State:
 state: State | None = None
 
 
+RELEASE_EVERY_DAYS = 10
+
+
 def _release_loop(st: State):
-    every = float(st.cfg["music"]["check_every_hours"]) * 3600
+    """New and missing albums: a full check of all artists every 10 days (the time of the last one is kept, so a restart
+    or an update doesn't start a new one). "Check now" runs it at once; choosing or bringing back one artist only checks
+    that artist. Everyone viewing the dashboard just reads the stored results."""
+    stamp = DATA / "release_check.json"
+
+    def last_full() -> float:
+        try:
+            return float(json.loads(stamp.read_text(encoding="utf-8")).get("last", 0))
+        except Exception:
+            return 0.0
+    if not stamp.exists() and st.db.query("SELECT COUNT(*) n FROM releases")[0]["n"]:
+        stamp.write_text(json.dumps({"last": time.time()}), encoding="utf-8")   # lists already filled: no full check right now
+    if last_full():
+        st.release_progress["last_run"] = time.strftime("%Y-%m-%d %H:%M", time.localtime(last_full()))
     while not st.stop.is_set():
+        due = last_full() + RELEASE_EVERY_DAYS * 86400
+        st.release_progress["next"] = time.strftime("%Y-%m-%d", time.localtime(due))
+        if not st.release_full.is_set() and not st.release_queue and time.time() < due:
+            st.kick_releases.wait(min(due - time.time(), 6 * 3600))
+            st.kick_releases.clear()
+            continue
+        if st.stop.is_set():
+            break
+        full = st.release_full.is_set() or time.time() >= due
+        st.release_full.clear()
+        only = sorted(st.release_queue)
+        st.release_queue.clear()
         st.release_progress["running"] = True
         try:
-            releases.refresh_owned(st.db, st.cfg)
-            releases.check_all(st.db, st.cfg, st.release_progress)
+            if full:
+                releases.refresh_owned(st.db, st.cfg)
+                releases.check_all(st.db, st.cfg, st.release_progress)
+                stamp.write_text(json.dumps({"last": time.time()}), encoding="utf-8")
+            else:
+                for i, folder in enumerate(only, 1):
+                    st.release_progress.update(current=folder, done=i - 1, total=len(only))
+                    try:
+                        releases.check_artist(st.db, st.cfg, folder)
+                    except Exception as e:
+                        log.warning("Release check failed for %s: %s", folder, e)
+                st.release_progress.update(current="", done=len(only), total=len(only))
         except Exception:
             log.exception("Release check crashed")
         st.release_progress.update(running=False, last_run=time.strftime("%Y-%m-%d %H:%M"))
-        st.kick_releases.wait(every)
-        st.kick_releases.clear()
 
 
 def _subs_loop(st: State):
@@ -585,6 +623,7 @@ def artist_pin(body: PinBody):
     for r in state.db.query("SELECT title FROM releases WHERE artist=? AND status IN ('new','gap')" + ("" if none else " AND COALESCE(src,'') <> 'musicbrainz'"), (body.folder,)):
         state.db.execute("INSERT OR IGNORE INTO release_blocks (artist, title) VALUES (?,?)", (body.folder, r["title"]))
     state.db.execute("DELETE FROM releases WHERE artist=? AND status IN ('new','gap')", (body.folder,))
+    state.release_queue.add(body.folder)
     state.kick_releases.set()
     return {"ok": True}
 
@@ -606,6 +645,7 @@ def skip_artist(body: ArtistBody):
 def unskip_artist(artist: str):
     state.db.execute("DELETE FROM skipped_artists WHERE artist=?", (artist,))
     state.db.execute("UPDATE releases SET status='new' WHERE artist=? AND status='skipped'", (artist,))
+    state.release_queue.add(artist)
     state.kick_releases.set()  # look for this artist's releases again right away
     return {"ok": True}
 
@@ -933,6 +973,7 @@ def backup_now():
 
 @app.post("/api/check-releases")
 def check_now():
+    state.release_full.set()
     state.kick_releases.set()
     return {"ok": True}
 
@@ -1280,6 +1321,7 @@ def save_settings(body: SettingsBody):
     state.rebuild_clients()
     state.resolve_paths()
     if m["roots"] != old_roots:
+        state.release_full.set()
         state.kick_releases.set()
     return {"ok": True, "music_in_use": m["roots"], "movies_in_use": sub["roots"]}
 
@@ -1324,7 +1366,7 @@ import io
 import subprocess
 import zipfile
 
-UPDATE_KEEP_TOP = {"config.toml", "config.toml.bak", "subtitle_sources.json", "installed.flag", "server.log", "server.old.log",
+UPDATE_KEEP_TOP = {"release_check.json", "config.toml", "config.toml.bak", "subtitle_sources.json", "installed.flag", "server.log", "server.old.log",
                    "unseen_ignore.json", "unseen.json", "plex_folders.json", "torrents.json", "subtitle_inbox.json"}
 UPDATE_SKIP_TOP_DIRS = ("safety/", "qbittorrent/", "downloads/", "backups/", "tools/", "Subtitle inbox/", "subtitle-backups/")
 UPDATE_SKIP_DIRS = (".venv/", "__pycache__/", "android-source/", "desktop-app/", "installer/")

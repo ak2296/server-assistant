@@ -520,7 +520,7 @@ async function renderMusic() {
   const rc = st.release_check;
   let sub = st.library_found ? `${st.artists} artists in your library` : `<span class="warn">No music folder found. Check Settings → Music folders.</span>`;
   if (rc.running) sub += ` · checking ${rc.done}/${rc.total}${rc.current ? " (" + esc(rc.current) + ")" : ""}…`;
-  else if (rc.last_run) sub += ` · last check ${esc(rc.last_run)}`;
+  else if (rc.last_run) sub += ` · last check ${esc(rc.last_run)}${rc.next ? ", next " + esc(rc.next) : ""}`;
   if (!rc.running) sub += ` · <a href="#" onclick="event.preventDefault();api('/api/check-releases',{method:'POST'}).then(()=>{toast('Checking for new releases…');setTimeout(render,1500)})">Check now</a>`;
   const un = st.unmatched_artists;  // hidden by default; one tap shows the list
   if (un.length) sub += ` · <a href="#" class="muted" onclick="showUnmatched = !showUnmatched; render(); return false">${un.length} not matched ${showUnmatched ? "▲" : "▼"}</a>`

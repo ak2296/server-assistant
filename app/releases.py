@@ -250,10 +250,13 @@ def check_all(db: DB, cfg: dict, progress: dict | None = None) -> int:
     return total
 
 
-def refresh_owned(db: DB, cfg: dict) -> None:
-    """Mark listed releases as 'got' once the album shows up in the library (folders or Plex)."""
+def refresh_owned(db: DB, cfg: dict, artists: set[str] | None = None) -> None:
+    """Mark listed releases as 'got' once the album shows up in the library (folders or Plex).
+    artists: only these (normalized names), e.g. the ones Plex just added an album for."""
     lib = cfg["music"]["roots"]
     for r in db.query("SELECT * FROM releases WHERE status IN ('new','wanted','gap')"):
+        if artists is not None and library.normalize(r["artist"]) not in artists:
+            continue
         owned = library.owned_albums(lib, r["artist"]) | PLEX_ALBUMS.get(library.normalize(r["artist"]), set())
         if library.is_owned(r["title"], owned):
             db.execute("UPDATE releases SET status='got' WHERE mbid=?", (r["mbid"],))

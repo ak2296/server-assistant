@@ -671,7 +671,7 @@ async function renderMusic() {
   const rc = st.release_check;
   let sub = st.library_found ? `${st.artists} artists in your library` : `<span class="warn">No music folder found. Check Settings → Music folders.</span>`;
   if (rc.running) sub += ` · checking ${rc.done}/${rc.total}${rc.current ? " (" + esc(rc.current) + ")" : ""}…`;
-  else if (rc.last_run) sub += ` · last check ${esc(rc.last_run)}${rc.next ? ", next " + esc(rc.next) : ""}`;
+  else if (rc.last_run) sub += ` · new releases checked ${esc(rc.last_run)}${rc.next ? ", next " + esc(rc.next) : ""}`;
   if (!rc.running) sub += ` · <a href="#" onclick="event.preventDefault();api('/api/check-releases',{method:'POST'}).then(()=>{toast('Checking for new releases…');setTimeout(render,1500)})">Check now</a>`;
   const un = st.unmatched_artists;  // hidden by default; one tap shows the list
   if (un.length) sub += ` · <a href="#" class="muted" onclick="showUnmatched = !showUnmatched; render(); return false">${un.length} not matched ${showUnmatched ? "▲" : "▼"}</a>`
@@ -946,8 +946,12 @@ async function renderSubs() {
   const gapBox = gaps && gaps.total ? `<h2>Missing in Plex <span class="muted" style="font-weight:400">${gaps.missing.length} of ${gaps.total} movies</span></h2>
     <div class="card"><div class="actions" style="margin:0 0 6px"><button class="small" onclick="api('/api/library/scan-subtitles',{method:'POST'}).then(()=>{toast('Scanning Plex…');setTimeout(render,2500)})">${gaps.progress.running ? "Scanning " + gaps.progress.done + "/" + gaps.progress.total : "Rescan"}</button></div>
       ${gaps.missing.length ? pageOf("gaps", gaps.missing).map(g => `<div class="kv" style="padding:4px 0;gap:10px"><span style="color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(g.title)}${g.year ? " (" + g.year + ")" : ""}</span><span style="white-space:nowrap">needs ${esc(g.missing.join(", "))}</span><button class="small" onclick="pickSub('${esc(g.key)}','${esc(g.missing[0])}')">Add file</button></div>`).join("") + pager("gaps", gaps.missing.length) : `<div class="ok">Every movie has the languages you want.</div>`}</div>` : "";
-  setSub(my, movieTab === "movies" ? "Films by your directors and missing parts of series." : !s.enabled ? `<span class="warn">Subtitles are off. Turn them on in Settings.</span>`
-    : s.running ? "Searching…" : (s.last_run ? `Last check ${esc(s.last_run)}${s.next ? ", next " + esc(s.next) : ""} · ${s.last_count || 0} downloaded · ` : "") + `<a href="#" onclick="event.preventDefault();api('/api/check-subtitles',{method:'POST'}).then(()=>toast('Looking for missing subtitles…'))">Check now</a>`);
+  const mv = st.movies || {count: 0};
+  const nMovies = `${mv.count} movies in Plex`;
+  setSub(my, movieTab === "movies"
+    ? `${nMovies} · ` + (mv.series_running ? "checking series…" : `${mv.series_checked ? `series checked ${esc(mv.series_checked)}${mv.series_next ? ", next " + esc(mv.series_next) : ""} · ` : ""}<a href="#" onclick="event.preventDefault();api('/api/films/series/check',{method:'POST'}).then(()=>{toast('Checking film series…');setTimeout(render,2000)})">Check now</a>`)
+    : !s.enabled ? `${nMovies} · <span class="warn">Subtitles are off. Turn them on in Settings.</span>`
+    : `${nMovies} · ` + (s.running ? "Searching for subtitles…" : (s.last_run ? `subtitles checked ${esc(s.last_run)}${s.next ? ", next " + esc(s.next) : ""} · ${s.last_count || 0} downloaded · ` : "") + `<a href="#" onclick="event.preventDefault();api('/api/check-subtitles',{method:'POST'}).then(()=>toast('Looking for missing subtitles…'))">Check now</a>`));
   const label = {downloaded:"✓ Downloaded", not_found:"– None found yet", error:"✗ Error"};
   const done = rows.filter(r => r.status === "downloaded"), notFound = rows.filter(r => r.status !== "downloaded");   // errors count as not found yet
   const actRows = actTab === "done" ? done : notFound;
@@ -955,7 +959,7 @@ async function renderSubs() {
   const films = movieTab === "movies" ? await filmsBox() : "";
 
   if (my !== seq) return;
-  if (movieTab === "quality") return renderQuality(my, drop);
+  if (movieTab === "quality") return renderQuality(my, drop, nMovies);
   const tabs = `<div class="chips">${[["movies", "Movies"], ["subs", "Subtitles"], ["quality", "Quality"]].map(([k, l]) => `<button class="chip ${movieTab === k ? "on" : ""}" onclick="movieTab='${k}';savePrefs();render()">${l}${k === "subs" && drop && drop.waiting.length ? " " + drop.waiting.length : ""}</button>`).join("")}</div>`;
   const ae = document.activeElement;  // don't redraw while typing or picking (the page refreshes every few seconds)
   if (ae && $("#view").contains(ae) && ["INPUT", "SELECT", "TEXTAREA"].includes(ae.tagName) && ae.id !== "dirSearch") return;
@@ -971,11 +975,11 @@ async function renderSubs() {
 
 /* Duplicates and SD-only films (checked monthly on the server from what Plex knows about each file) */
 let qTab = "dups";
-async function renderQuality(my, drop) {
+async function renderQuality(my, drop, nMovies) {
   const q = await api("/api/movies/quality");
   if (my !== seq) return;
   const tabs = `<div class="chips">${[["movies", "Movies"], ["subs", "Subtitles"], ["quality", "Quality"]].map(([k, l]) => `<button class="chip ${movieTab === k ? "on" : ""}" onclick="movieTab='${k}';savePrefs();render()">${l}${k === "subs" && drop && drop.waiting.length ? " " + drop.waiting.length : ""}</button>`).join("")}</div>`;
-  setSub(my, q.at ? `Checked ${esc(q.at)}, every month with the music check.` : "Not checked yet. It runs every month with the music check (Music → Your library → Check now).");
+  setSub(my, `${nMovies} · ` + (q.at ? `quality checked ${esc(q.at)}, every month with the music check` : "quality not checked yet; it runs every month with the music check (Music → Your library → Check now)"));
   const sub = `<div class="chips">${[["dups", "Same film twice", q.dups.length], ["sd", "Only in SD", q.sd.length]].map(([k, l, n]) => `<button class="chip ${qTab === k ? "on" : ""}" onclick="qTab='${k}';render()">${l} ${n}</button>`).join("")}</div>`;
   const list = qTab === "dups" ? q.dups : q.sd;
   const rows = list.length ? `<div class="card">${pageOf("q" + qTab, list).map(f => `<div style="padding:6px 0;border-bottom:1px solid var(--line)">

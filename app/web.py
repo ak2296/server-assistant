@@ -423,7 +423,7 @@ def _plex_library_loop(st: State):
 def _plex_changes(st: State, added: dict, removed: dict, scans: int):
     """Plex has added or removed things (from its live messages). Only these items are looked at."""
     M = plexlive
-    movies_new, folders, videos, info = [], set(), [], {}
+    movies_new, folders, videos, info, artist_dirs = [], set(), [], {}, set()
     for key, typ in list(added.items())[:200]:
         d = st.plex.item(key)
         if not d:
@@ -454,6 +454,7 @@ def _plex_changes(st: State, added: dict, removed: dict, scans: int):
                     pass
             if f:
                 folders.add(str(Path(f).parent))
+                artist_dirs.add(Path(f).parent.parent.name)   # library layout: Artist\Album\track
     for key, typ in removed.items():
         st.fix.forget(key)
         if typ == M.MOVIE:
@@ -463,6 +464,16 @@ def _plex_changes(st: State, added: dict, removed: dict, scans: int):
             releases.PLEX_ALBUMS = st.plex.music_albums()
         except Exception as e:
             log.info("Couldn't read albums from Plex: %s", e)
+        if artist_dirs:
+            try:   # albums you now have leave the Missing list at once, not at the next 10-day check
+                releases.refresh_owned(st.db, st.cfg, {library.normalize(a) for a in artist_dirs})
+            except Exception as e:
+                log.info("Couldn't update owned albums: %s", e)
+            known = {r["folder"] for r in st.db.query("SELECT folder FROM artists")}
+            new_artists = {a for a in artist_dirs if a and a not in known and any((Path(r) / a).is_dir() for r in st.cfg["music"]["roots"])}
+            if new_artists:   # an artist you didn't have before: look up just them now
+                st.release_queue.update(new_artists)
+                st.kick_releases.set()
     if folders:
         st.unseen.now_known(folders)
     _RECENT["at"] = 0.0                       # the home page's "Recently added" picks it up on its next look
@@ -718,7 +729,21 @@ def status():
         "subtitles": {**state.subs_progress, "enabled": bool(state.cfg["subtitles"].get("enabled") and any(x.get("enabled", True) for x in state.sources)),
                       "sources": [x.get("name") for x in state.sources if x.get("enabled", True)]},
         "download_folders": state.cfg["music"]["download_folders"],
+        "movies": _movies_info(),
     }
+
+
+def _movies_info() -> dict:
+    """For the line under the Movies heading: how many movies, and when the series check ran."""
+    n = state.db.query("SELECT COUNT(*) n FROM movie_subs")[0]["n"]
+    ser = state.films.series(max_age=10 ** 9).get("checked", "")
+    nxt = ""
+    if ser:
+        try:
+            nxt = time.strftime("%Y-%m-%d", time.localtime(time.mktime(time.strptime(ser, "%Y-%m-%d %H:%M")) + films.WEEK))
+        except ValueError:
+            pass
+    return {"count": n, "series_checked": ser, "series_next": nxt, "series_running": bool(state.films.series_progress.get("running"))}
 
 
 def _is_future(r: dict) -> bool:

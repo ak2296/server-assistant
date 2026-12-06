@@ -15,6 +15,8 @@ import time
 import unicodedata
 from urllib.parse import quote
 
+from pathlib import Path
+
 import requests
 
 from . import netfetch
@@ -133,11 +135,41 @@ class Films:
         self.country_progress = {"running": False, "error": "", "tried": 0.0}
 
     # ---------------------------------------------------------------- your library (from Plex)
+    cache_path = None        # set by the server: DATA\films_library.json, so a restart doesn't need Plex first
+
     def library(self, force: bool = False) -> dict:
-        """Your movies and their directors, read from Plex at most every 10 minutes."""
+        """Your movies and their directors. Answers at once from what it has (memory, or the copy on disk after a
+        restart) and refreshes from Plex in the background when that's older than 10 minutes, so the Movies page
+        never waits for Plex to list every movie. Only the very first time ever does it wait."""
         with self._lock:
-            if not force and time.time() - self._lib["at"] < 600 and self._lib["movies"]:
+            have = self._lib["movies"]
+            if not have and self.cache_path:
+                try:
+                    self._lib = json.loads(Path(self.cache_path).read_text(encoding="utf-8"))
+                    have = self._lib["movies"]
+                except Exception:
+                    pass
+            stale = time.time() - self._lib["at"] > 600
+            if have and not force:
+                if stale and not getattr(self, "_refreshing", False):
+                    self._refreshing = True
+                    threading.Thread(target=self._refresh_bg, daemon=True).start()
                 return self._lib
+        return self._read_library()
+
+    def _refresh_bg(self):
+        try:
+            self._read_library()
+        except Exception as e:
+            log.info("Refreshing the movie list from Plex failed: %s", e)
+        finally:
+            self._refreshing = False
+
+    def mark_stale(self):
+        """Plex added or removed a movie: the next look refreshes in the background."""
+        self._lib["at"] = 0.0
+
+    def _read_library(self) -> dict:
         movies, counts = [], {}
         for d in self.plex.get("/library/sections").get("Directory", []):
             if d.get("type") != "movie" or self.plex._left_out(d):
@@ -161,6 +193,11 @@ class Films:
         directors = sorted(({"name": n, "count": c} for n, c in counts.items()), key=lambda x: (-x["count"], x["name"].lower()))
         with self._lock:
             self._lib = {"at": time.time(), "movies": movies, "directors": directors}
+            if self.cache_path:
+                try:
+                    Path(self.cache_path).write_text(json.dumps(self._lib), encoding="utf-8")
+                except OSError:
+                    pass
             return self._lib
 
     def _owned(self, lib: dict):

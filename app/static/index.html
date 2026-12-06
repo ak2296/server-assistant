@@ -955,8 +955,17 @@ async function renderSubs() {
   const my = seq;
   $("#heading").textContent = "Movies";
   $("#actionBtn").hidden = true;
-  const [st, rows, gaps, drop] = await Promise.all([api("/api/status"), api("/api/subtitles?limit=1000"), api("/api/library/subtitle-gaps").catch(() => null), api("/api/subdrop").catch(() => null)]);
+  // only what the open part needs: Movies doesn't wait for subtitle lists, Subtitles doesn't wait for directors
+  const onSubs = movieTab === "subs";
+  const needMovieList = !(window._dropMovies && window._dropMovies.length);
+  const [st, rows, gaps, drop, films] = await Promise.all([api("/api/status"),
+    onSubs ? api("/api/subtitles?limit=1000") : [],
+    onSubs ? api("/api/library/subtitle-gaps").catch(() => null) : null,
+    onSubs ? api("/api/subdrop?movies=" + (needMovieList ? 1 : 0)).catch(() => null) : null,
+    movieTab === "movies" ? filmsBox() : ""]);
+  if (drop && !drop.movies.length && window._dropMovies) drop.movies = window._dropMovies;   // kept from before
   const s = st.subtitles;
+  movieBusy = !!(s.running || (gaps && gaps.progress && gaps.progress.running) || (st.movies && st.movies.series_running));
   const dropBox = drop ? dropCard(drop) : "";
   const gapBox = gaps && gaps.total ? `<h2>Missing in Plex <span class="muted" style="font-weight:400">${gaps.missing.length} of ${gaps.total} movies</span></h2>
     <div class="card"><div class="actions" style="margin:0 0 6px"><button class="small" onclick="api('/api/library/scan-subtitles',{method:'POST'}).then(()=>{toast('Scanning Plex…');setTimeout(render,2500)})">${gaps.progress.running ? "Scanning " + gaps.progress.done + "/" + gaps.progress.total : "Rescan"}</button></div>
@@ -971,11 +980,10 @@ async function renderSubs() {
   const done = rows.filter(r => r.status === "downloaded"), notFound = rows.filter(r => r.status !== "downloaded");   // errors count as not found yet
   const actRows = actTab === "done" ? done : notFound;
   if (my !== seq) return;
-  const films = movieTab === "movies" ? await filmsBox() : "";
 
   if (my !== seq) return;
-  if (movieTab === "quality") return renderQuality(my, drop, nMovies);
-  const tabs = `<div class="chips">${[["movies", "Movies"], ["subs", "Subtitles"], ["quality", "Quality"]].map(([k, l]) => `<button class="chip ${movieTab === k ? "on" : ""}" onclick="movieTab='${k}';savePrefs();render()">${l}${k === "subs" && drop && drop.waiting.length ? " " + drop.waiting.length : ""}</button>`).join("")}</div>`;
+  if (movieTab === "quality") return renderQuality(my, s.inbox_waiting, nMovies);
+  const tabs = `<div class="chips">${[["movies", "Movies"], ["subs", "Subtitles"], ["quality", "Quality"]].map(([k, l]) => `<button class="chip ${movieTab === k ? "on" : ""}" onclick="movieTab='${k}';savePrefs();render()">${l}${k === "subs" && s.inbox_waiting ? " " + s.inbox_waiting : ""}</button>`).join("")}</div>`;
   const ae = document.activeElement;  // don't redraw while typing or picking (the page refreshes every few seconds)
   if (ae && $("#view").contains(ae) && ["INPUT", "SELECT", "TEXTAREA"].includes(ae.tagName) && ae.id !== "dirSearch") return;
   const caret = ae && ae.id === "dirSearch" ? ae.selectionStart : null;
@@ -990,10 +998,10 @@ async function renderSubs() {
 
 /* Duplicates and SD-only films (checked monthly on the server from what Plex knows about each file) */
 let qTab = "dups";
-async function renderQuality(my, drop, nMovies) {
+async function renderQuality(my, waitingN, nMovies) {
   const q = await api("/api/movies/quality");
   if (my !== seq) return;
-  const tabs = `<div class="chips">${[["movies", "Movies"], ["subs", "Subtitles"], ["quality", "Quality"]].map(([k, l]) => `<button class="chip ${movieTab === k ? "on" : ""}" onclick="movieTab='${k}';savePrefs();render()">${l}${k === "subs" && drop && drop.waiting.length ? " " + drop.waiting.length : ""}</button>`).join("")}</div>`;
+  const tabs = `<div class="chips">${[["movies", "Movies"], ["subs", "Subtitles"], ["quality", "Quality"]].map(([k, l]) => `<button class="chip ${movieTab === k ? "on" : ""}" onclick="movieTab='${k}';savePrefs();render()">${l}${k === "subs" && waitingN ? " " + waitingN : ""}</button>`).join("")}</div>`;
   setSub(my, `${nMovies} · ` + (q.at ? `quality checked ${esc(q.at)}, every month with the music check` : "quality not checked yet; it runs every month with the music check (Music → Your library → Check now)"));
   const sub = `<div class="chips">${[["dups", "Same film twice", q.dups.length], ["sd", "Only in SD", q.sd.length]].map(([k, l, n]) => `<button class="chip ${qTab === k ? "on" : ""}" onclick="qTab='${k}';render()">${l} ${n}</button>`).join("")}</div>`;
   const list = qTab === "dups" ? q.dups : q.sd;
@@ -1381,7 +1389,12 @@ loadPrefs();
 if (["server", "music", "downloads", "subs", "settings"].includes(start)) selectTab(start);
 else document.body.classList.add("on-server");
 render();
-setInterval(() => { if (inflight || (tab === "music" && openAdd) || tab === "settings") return; render(); }, 5000);
+let movieBusy = false, lastAuto = 0;
+setInterval(() => {
+  if (inflight || (tab === "music" && openAdd) || tab === "settings") return;
+  if (tab === "subs" && !movieBusy && Date.now() - lastAuto < 30000) return;   // Movies: a quiet page needs no refresh every 5 s
+  lastAuto = Date.now(); render();
+}, 5000);
 </script>
 </body>
 </html>

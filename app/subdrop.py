@@ -160,21 +160,38 @@ class SubDrop:
     def movies(self) -> list[dict]:
         return [dict(r) for r in self.db.query("SELECT rating_key, title, year, path, langs FROM movie_subs") if r["path"]]
 
+    def _names(self, movies: list[dict]) -> list[tuple[dict, list[str], str]]:
+        """Each movie's names to compare with (Plex title, file name, folder name), worked out once per movie list."""
+        sig = (len(movies), movies[0]["rating_key"] if movies else "", movies[-1]["rating_key"] if movies else "")
+        if getattr(self, "_names_sig", None) != sig:
+            out = []
+            for mv in movies:
+                path = Path(mv["path"])
+                t2, y2 = parse_name(path.name)            # the movie's file name
+                t3, y3 = parse_name(path.parent.name)     # and its folder ("3-Iron (2004)" while the file is "Bin-jip.mkv")
+                names = sorted({norm(mv["title"] or ""), t2, t3} - {""})
+                out.append((mv, names, str(mv.get("year") or y2 or y3 or "")))
+            self._names_cache, self._names_sig = out, sig
+        return self._names_cache
+
     def candidates(self, filename: str, movies: list[dict] | None = None, n: int = 3) -> list[dict]:
         title, year = parse_name(filename)
         if not title:
             return []
         out = []
         flat = title.replace(" ", "")
-        for mv in movies if movies is not None else self.movies():
-            path = Path(mv["path"])
-            t2, y2 = parse_name(path.name)            # the movie's file name
-            t3, y3 = parse_name(path.parent.name)     # and its folder ("3-Iron (2004)" while the file is "Bin-jip.mkv")
+        sm, smf = difflib.SequenceMatcher(None), difflib.SequenceMatcher(None)
+        sm.set_seq2(title)
+        smf.set_seq2(flat)
+        for mv, names, my in self._names(movies if movies is not None else self.movies()):
             score = 0.0
-            for t in {norm(mv["title"] or ""), t2, t3} - {""}:
-                score = max(score, difflib.SequenceMatcher(None, title, t).ratio(),
-                            difflib.SequenceMatcher(None, flat, t.replace(" ", "")).ratio())   # "3iron" = "3 iron"
-            my = str(mv.get("year") or y2 or y3 or "")
+            for t in names:
+                sm.set_seq1(t)
+                if sm.real_quick_ratio() > score and sm.quick_ratio() > score:   # cheap upper bounds first
+                    score = max(score, sm.ratio())
+                smf.set_seq1(t.replace(" ", ""))                                  # "3iron" = "3 iron"
+                if smf.real_quick_ratio() > score and smf.quick_ratio() > score:
+                    score = max(score, smf.ratio())
             if year and my:
                 gap = abs(int(year) - int(my)) if year.isdigit() and my.isdigit() else 99
                 score = score + 0.1 if gap == 0 else score - 0.05 if gap == 1 else score * 0.6   # a year off: festival vs release
@@ -402,21 +419,39 @@ class SubDrop:
                 pass
 
     # ---------------------------------------------------------------- for the page
+    def waiting_count(self) -> int:
+        um = self.folder() / UNMATCHED
+        try:
+            return sum(1 for p in um.iterdir() if p.is_file() and p.suffix.lower() in SUB_EXT) if um.is_dir() else 0
+        except OSError:
+            return 0
+
     def waiting(self) -> list[dict]:
-        """Files in "Not matched", each with the movies it most likely belongs to."""
+        """Files in "Not matched", each with the movies it most likely belongs to. A file's language and suggestions
+        are worked out once and kept until the file or the movie list changes (the page asks every few seconds)."""
         um = self.folder() / UNMATCHED
         if not um.is_dir():
             return []
-        movies = self.movies()
+        movies = None
+        cache = getattr(self, "_wait_cache", {})
+        fresh = {}
         out = []
         for p in sorted(um.iterdir(), key=lambda x: -x.stat().st_mtime)[:40]:
             if p.is_file() and p.suffix.lower() in SUB_EXT:
-                try:
-                    lang = detect_lang(p.name, p.read_bytes())
-                except OSError:
-                    lang = "en"
+                st = p.stat()
+                if movies is None:
+                    movies = self.movies()
+                k = (p.name, st.st_mtime, st.st_size, len(movies))
+                if k not in cache:
+                    try:
+                        lang = detect_lang(p.name, p.read_bytes())
+                    except OSError:
+                        lang = "en"
+                    cache[k] = {"file": p.name, "lang": lang, "suggest": self.candidates(p.name, movies, 5)}
+                fresh[k] = cache[k]
                 why = next((r.get("message", "") for r in self.recent if r.get("file") == p.name and not r.get("ok")), "")
-                out.append({"file": p.name, "lang": lang, "suggest": self.candidates(p.name, movies, 5), "why": why})
+                out.append({**cache[k], "why": why})
+        self._wait_cache = fresh
         return out
 
     def assign(self, file: str, key: str, lang: str, force: bool = False) -> str:

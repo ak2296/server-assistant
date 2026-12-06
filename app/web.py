@@ -42,6 +42,7 @@ class State:
         self.unseen = unseen.Unseen(self.plex, DATA)
         self.subdrop = subdrop.SubDrop(self.db, self.plex, DATA, self.cfg)
         self.films = films.Films(self.db, self.plex)
+        self.films.cache_path = DATA / "films_library.json"
         self.subcheck = subcheck.SubCheck(self.db, DATA, self.cfg, self.plex)
         self.backup_busy = False
         self.tailnet = tailnet.Tailnet()
@@ -327,8 +328,15 @@ def _music_check_loop(st: State):
 
 
 def _films_loop(st: State):
-    """Film series you own part of: checked in the background once a week (Wikidata), starting 10 minutes after start."""
-    st.stop.wait(600)
+    """Film series you own part of: checked in the background once a week (Wikidata), starting 10 minutes after start.
+    First, soon after start, the movie list is read once so the Movies page has it ready."""
+    st.stop.wait(90)
+    try:
+        if st.plex.configured:
+            st.films.library()
+    except Exception as e:
+        log.info("Reading the movie list failed: %s", e)
+    st.stop.wait(510)
     while not st.stop.is_set():
         if st.plex.configured and not st.films.series(max_age=films.WEEK).get("checked"):
             st.films.check_series()
@@ -490,6 +498,8 @@ def _plex_changes(st: State, added: dict, removed: dict, scans: int):
                 st.plex.scan_path(videos[0].parent)
         except Exception:
             log.exception("Subtitles for new movies failed")
+    if movies_new or any(t == M.MOVIE for t in removed.values()):
+        st.films.mark_stale()        # the Movies page's list refreshes in the background on its next look
     if movies_new:
         st.collections.kick.set()   # a new director or country may now have enough films for a Plex collection
     log.info("Plex changes: %d added, %d removed, %d new movies", len(added), len(removed), len(movies_new))
@@ -726,7 +736,7 @@ def status():
         "ambiguous_artists": [r["folder"] for r in state.db.query("SELECT folder FROM artists WHERE mbid='' AND mb_name='AMBIGUOUS'")],
         "release_counts": counts,
         "release_check": state.release_progress,
-        "subtitles": {**state.subs_progress, "from_folder": _inbox_count(), "enabled": bool(state.cfg["subtitles"].get("enabled") and any(x.get("enabled", True) for x in state.sources)),
+        "subtitles": {**state.subs_progress, "from_folder": _inbox_count(), "inbox_waiting": state.subdrop.waiting_count(), "enabled": bool(state.cfg["subtitles"].get("enabled") and any(x.get("enabled", True) for x in state.sources)),
                       "sources": [x.get("name") for x in state.sources if x.get("enabled", True)]},
         "download_folders": state.cfg["music"]["download_folders"],
         "movies": _movies_info(),
@@ -1022,10 +1032,11 @@ async def add_subtitle(key: str = Form(...), lang: str = Form(...), file: Upload
 
 
 @app.get("/api/subdrop")
-def subdrop_status():
-    """The subtitle inbox: where it is, what waits for a movie to be picked, and what happened lately."""
+def subdrop_status(movies: int = 1):
+    """The subtitle inbox: where it is, what waits for a movie to be picked, and what happened lately.
+    movies=0: leave out the list of all movies (the page already has it)."""
     waiting = state.subdrop.waiting()
-    movies = [{"key": m["rating_key"], "title": m["title"], "year": m["year"] or ""} for m in state.subdrop.movies()] if waiting else []
+    movies = [{"key": m["rating_key"], "title": m["title"], "year": m["year"] or ""} for m in state.subdrop.movies()] if waiting and movies else []
     movies.sort(key=lambda m: (m["title"] or "").lower())
     return {"folder": str(state.subdrop.folder()), "waiting": waiting, "movies": movies, "recent": state.subdrop.recent[:15]}
 
@@ -1781,7 +1792,7 @@ import io
 import subprocess
 import zipfile
 
-UPDATE_KEEP_TOP = {"release_check.json", "schedule.json", "quality.json", "unmatched.json", "config.toml", "config.toml.bak", "subtitle_sources.json", "installed.flag", "server.log", "server.old.log",
+UPDATE_KEEP_TOP = {"release_check.json", "schedule.json", "quality.json", "unmatched.json", "films_library.json", "config.toml", "config.toml.bak", "subtitle_sources.json", "installed.flag", "server.log", "server.old.log",
                    "unseen_ignore.json", "unseen.json", "plex_folders.json", "torrents.json", "subtitle_inbox.json"}
 UPDATE_SKIP_TOP_DIRS = ("safety/", "qbittorrent/", "downloads/", "backups/", "tools/", "Subtitle inbox/", "subtitle-backups/")
 UPDATE_SKIP_DIRS = (".venv/", "__pycache__/", "android-source/", "desktop-app/", "installer/")

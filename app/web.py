@@ -735,6 +735,7 @@ def status():
         "unmatched_artists": [r["folder"] for r in state.db.query("SELECT folder FROM artists WHERE mbid='' AND COALESCE(mb_name,'')<>'AMBIGUOUS' "
                                                                   "AND folder NOT IN (SELECT artist FROM releases) AND folder NOT IN (SELECT artist FROM skipped_artists) "
                                                                   "AND folder NOT IN (SELECT folder FROM artist_pins) ORDER BY folder COLLATE NOCASE")],
+        "plex_artists": _unmatched_plex(),
         "ambiguous_artists": [r["folder"] for r in state.db.query("SELECT folder FROM artists WHERE mbid='' AND mb_name='AMBIGUOUS'")],
         "release_counts": counts,
         "release_check": state.release_progress,
@@ -743,6 +744,38 @@ def status():
         "download_folders": state.cfg["music"]["download_folders"],
         "movies": _movies_info(),
     }
+
+
+_ARTIST_KEYS = {"at": 0.0, "keys": {}, "server": ""}
+
+
+def _unmatched_plex() -> dict:
+    """For each not-matched artist folder: its item in Plex (if Plex has it under that name), and the server id."""
+    k = _plex_artist_keys()
+    rows = state.db.query("SELECT folder FROM artists WHERE mbid=''")
+    return {"server": k["server"], "keys": {r["folder"]: k["keys"][library.normalize(r["folder"])]
+                                           for r in rows if library.normalize(r["folder"]) in k["keys"]}}
+
+
+def _plex_artist_keys() -> dict:
+    """Plex's own item for each artist (normalized name -> rating key), for "Open in Plex". One listing per music
+    library, at most once an hour, and never on the page's time (refreshed in the background)."""
+    def load():
+        keys = {}
+        try:
+            for d in state.plex.get("/library/sections").get("Directory", []):
+                if d.get("type") == "artist" and not state.plex._left_out(d):
+                    for a in state.plex.get(f"/library/sections/{d['key']}/all", type=8).get("Metadata", []) or []:
+                        keys.setdefault(library.normalize(a.get("title", "")), str(a.get("ratingKey")))
+            _ARTIST_KEYS.update(keys=keys, server=state.plex.machine_id(), at=time.time())
+        except Exception as e:
+            log.info("Couldn't list artists in Plex: %s", e)
+            _ARTIST_KEYS["at"] = time.time() - 3000   # try again in 10 minutes
+    if state.plex.configured and time.time() - _ARTIST_KEYS["at"] > 3600 and not _ARTIST_KEYS.get("loading"):
+        _ARTIST_KEYS["loading"] = True
+        _ARTIST_KEYS["at"] = time.time()
+        threading.Thread(target=lambda: (load(), _ARTIST_KEYS.update(loading=False)), daemon=True).start()
+    return _ARTIST_KEYS
 
 
 def _inbox_count() -> int:

@@ -620,6 +620,7 @@ async function renderMusicLibrary(my, st) {
   const state = p.running ? `<span class="warn">Checking ${p.step === "similar" ? "similar artists" : "albums"} ${p.done}/${p.total}…</span>`
     : `Last check ${esc(p.last_run || "not yet")}${p.next ? ", next " + esc(p.next) : ""} · <a href="#" onclick="event.preventDefault();api('/api/music/library/check',{method:'POST'}).then(()=>{toast('Checking your music library…');setTimeout(render,2000)})">Check now</a>`;
   const un = (st && st.unmatched_artists) || [];
+  const px = (st && st.plex_artists) || {server: "", keys: {}};
   const tabs = [["incomplete", "Incomplete albums", L.incomplete.length], ["covers", "No cover", L.no_cover.length], ["low", "Low quality", L.low.length], ["unmatched", "Not matched", un.length], ["similar", "Artists like yours", L.similar.length]];
   let body = "";
   if (libTab === "incomplete") body = L.incomplete.length ? `<div class="card">${pageOf("libinc", L.incomplete).map(a => `<div class="kv" style="padding:6px 0;gap:10px;align-items:center">
@@ -638,8 +639,8 @@ async function renderMusicLibrary(my, st) {
     : `<div class="empty">${p.last_run ? "No low-quality albums." : "Not checked yet."}</div>`;
   if (libTab === "unmatched") body = un.length ? `<div class="card">${pageOf("libun", un).map(a => `<div class="kv" style="padding:6px 0;gap:10px;align-items:center">
       <span style="color:var(--text);min-width:0;overflow-wrap:anywhere">${esc(a)}</span>
-      <span style="white-space:nowrap"><button class="small primary" data-a="${esc(a)}" onclick="pickArtist(this.dataset.a)">Find</button> <button class="small" data-a="${esc(a)}" onclick="skipArtist(this.dataset.a).then(render)">Skip</button></span></div>`).join("")}${pager("libun", un.length)}</div>
-      <div class="hint" style="margin-top:6px">Artist folders that no music source knows by this name, so their new albums can't be checked. Use Find to search under another spelling and pick the right artist, or Skip if the folder isn't an artist.</div>`
+      <span style="white-space:nowrap">${px.server && px.keys[a] ? `<a style="font-size:14px;margin-right:8px" target="_blank" rel="noopener" href="https://app.plex.tv/desktop/#!/server/${esc(px.server)}/details?key=${encodeURIComponent("/library/metadata/" + px.keys[a])}">Open in Plex</a>` : ""}<button class="small primary" data-a="${esc(a)}" onclick="pickArtist(this.dataset.a)">Find</button> <button class="small" data-a="${esc(a)}" onclick="skipArtist(this.dataset.a).then(render)">Skip</button></span></div>`).join("")}${pager("libun", un.length)}</div>
+      <div class="hint" style="margin-top:6px">Artist folders that no music source knows by this name, so their new albums can't be checked. <b>Find</b> tells this app who the artist is (it searches MusicBrainz; Plex isn't changed). <b>Open in Plex</b> opens the artist in Plex, where Plex's own "Fix Match" changes what Plex shows. <b>Skip</b> if the folder isn't an artist.</div>`
     : `<div class="empty">Every artist folder is matched.</div>`;
   if (libTab === "similar") body = L.similar.length ? `<div class="stack relgrid">${pageOf("libsim", L.similar).map(a => `<div class="card rel"><div class="row">
       <div class="cover" style="background-image:url('${esc(a.picture)}');border-radius:50%"></div>

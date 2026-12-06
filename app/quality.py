@@ -7,6 +7,7 @@
 Runs with the monthly music check; results are kept in DATA\\quality.json for the pages to read."""
 import json
 import logging
+import re
 import time
 from pathlib import Path
 
@@ -15,6 +16,30 @@ log = logging.getLogger("quality")
 LOSSLESS = {"flac", "alac", "wav", "aiff", "ape", "wavpack", "pcm"}
 LOW_KBPS = 192
 PAGE = 2000
+
+
+PART = re.compile(r"(?:^|[\s._\-\[(])(?:cd|disc|disk|dvd|part|pt|section|sec|reel|del|teil|parte|partie)\s*[\s._\-]?\s*"
+                  r"(?:\d{1,2}|[a-d]|i{1,3}|iv|one|two|three)(?=$|[\s._\-\])])", re.I)
+TAIL = re.compile(r"[\s._\-]+(?:\d|[a-d])$", re.I)       # "Movie 1", "Movie-2", "Movie.a"
+
+
+def _base(path: str) -> tuple[str, str]:
+    """(folder, file name without its part marker): "Heimat cd1.avi" and "Heimat cd2.avi" give the same."""
+    p = Path(path.replace("\\", "/"))
+    stem = PART.sub(" ", p.stem)
+    stem = re.sub(r"\b\d\s*(?:&|and|\+)\s*\d\b", " ", stem)   # "1&2"
+    stem = TAIL.sub("", stem.strip())
+    return str(p.parent).lower(), re.sub(r"[\s._\-]+", " ", stem).strip().lower()
+
+
+def parts_of_one(copies: list[dict]) -> bool:
+    """Several files that are the parts of one film (cd1/cd2, part 1/part 2, section 1&2...), not the same film twice:
+    all in one folder, with names that only differ by the part marker."""
+    files = [c.get("file") or "" for c in copies]
+    stems = [Path(f.replace("\\", "/")).stem.lower() for f in files]
+    if len(files) < 2 or not all(files) or len(set(stems)) < len(stems):   # same name, other format = a second copy
+        return False
+    return len({_base(f) for f in files}) == 1
 
 
 def _res(media: dict) -> int:
@@ -53,7 +78,7 @@ class Quality:
                 copies = [{"res": str(x.get("videoResolution") or "?"), "size": sum(int(p.get("size") or 0) for p in x.get("Part", []) or []),
                            "file": ((x.get("Part") or [{}])[0]).get("file", "")} for x in media]
                 item = {"key": str(m.get("ratingKey")), "title": m.get("title", ""), "year": str(m.get("year") or ""), "copies": copies}
-                if len(media) > 1:   # two versions under one Plex item
+                if len(media) > 1 and not parts_of_one(copies):   # two versions under one Plex item (not cd1/cd2 parts)
                     dups.append(item)
                 imdb = self.plex.imdb_of(m)
                 if imdb:
@@ -62,8 +87,9 @@ class Quality:
                 if media and 0 < best < 720:
                     sd.append({**item, "res": max(media, key=_res).get("videoResolution", "sd")})
             for items in by_imdb.values():
-                if len(items) > 1:   # Plex kept them as separate items
-                    dups.append({**items[0], "copies": [c for i in items for c in i["copies"]], "separate": True})
+                allc = [c for i in items for c in i["copies"]]
+                if len(items) > 1 and not parts_of_one(allc):   # Plex kept them as separate items
+                    dups.append({**items[0], "copies": allc, "separate": True})
         elif sec.get("type") == "artist":
             albums: dict[str, dict] = {}
             for t in self._paged(f"/library/sections/{k}/all", type=10):

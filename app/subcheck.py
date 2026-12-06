@@ -21,7 +21,7 @@ import threading
 import time
 from pathlib import Path
 
-from .subdrop import LANG_WORDS, decode
+from .subdrop import LANG_WORDS, decode, guess_lang
 
 log = logging.getLogger("subcheck")
 
@@ -30,19 +30,6 @@ SUB_EXT = TEXT_EXT | {".sub"}
 FPS = 25 / (24000 / 1001)   # 1.0427: a subtitle timed for 25 fps on a 23.976 fps video, or the other way round
 NAMES = {"fa": "Persian", "en": "English"}
 TIME = re.compile(r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})")
-
-
-def guess_lang(text: str) -> str:
-    letters = [c for c in text[:30000] if c.isalpha()]
-    if not letters:
-        return ""
-    if sum(1 for c in letters if "؀" <= c <= "ۿ") / len(letters) > 0.3:
-        return "fa"
-    words = re.findall(r"[a-z']+", text[:30000].lower())
-    common = {"the", "you", "and", "to", "is", "it", "that", "what", "of", "in", "me", "this", "i", "a"}
-    if words and sum(1 for w in words if w in common) / len(words) > 0.12:
-        return "en"
-    return "?"
 
 
 def lang_in_name(sub: Path, video_stem: str) -> str:

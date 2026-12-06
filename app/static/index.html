@@ -771,7 +771,8 @@ function pickSub(key, lang) {  // attach a subtitle file whose name doesn't matc
   i.click();
 }
 function dropCard(d) {
-  const langOpt = l => ["fa", "en"].concat(l && !["fa", "en"].includes(l) ? [l] : []).map(x => `<option value="${x}" ${x === l ? "selected" : ""}>${x === "fa" ? "Persian" : x === "en" ? "English" : x}</option>`).join("");
+  const LN = {fa: "Persian", en: "English", ar: "Arabic", sv: "Swedish", de: "German", fr: "French", es: "Spanish"};
+  const langOpt = l => ["fa", "en"].concat(l && !["fa", "en"].includes(l) ? [l] : []).map(x => `<option value="${x}" ${x === l ? "selected" : ""}>${LN[x] || x}</option>`).join("");
   const movieList = d.movies.length ? `<datalist id="dropMovies">${d.movies.map(m => `<option value="${esc(m.title)}${m.year ? " (" + m.year + ")" : ""}">`).join("")}</datalist>` : "";
   window._dropMovies = d.movies;
   const waiting = d.waiting.map((w, i) => `<div class="card" style="padding:10px;margin-top:8px">

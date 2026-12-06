@@ -24,7 +24,7 @@ SUB_EXT = {".srt", ".ass", ".ssa", ".vtt", ".sub"}
 ARCHIVE_EXT = {".zip", ".rar", ".7z"}
 TEXT_EXT = {".srt", ".ass", ".ssa", ".vtt"}
 DONE, UNMATCHED = "Done", "Not matched"
-LANG_NAMES = {"fa": "Persian", "en": "English"}
+LANG_NAMES = {"fa": "Persian", "en": "English", "ar": "Arabic", "sv": "Swedish", "de": "German", "fr": "French", "es": "Spanish"}
 SETTLE_SECONDS = 15          # a file still being copied is left alone this long
 MAX_BYTES = 5_000_000
 
@@ -63,16 +63,51 @@ def parse_name(filename: str) -> tuple[str, str]:
     return n.strip(), year
 
 
+STOPWORDS = {   # very common short words: enough to tell Latin-script languages apart in a whole subtitle
+    "en": {"the", "you", "and", "to", "is", "it", "that", "what", "of", "in", "me", "this", "i", "a", "don't", "your", "be", "we", "no"},
+    "sv": {"och", "det", "att", "jag", "du", "inte", "är", "en", "på", "har", "vad", "som", "med", "för", "kan", "så", "han", "hon", "vi"},
+    "de": {"und", "der", "die", "das", "ich", "nicht", "ist", "du", "sie", "es", "was", "ein", "zu", "wir", "mit", "mir", "ja"},
+    "fr": {"le", "la", "les", "et", "je", "tu", "vous", "pas", "est", "que", "un", "une", "de", "ce", "il", "ne", "qui"},
+    "es": {"el", "la", "que", "de", "y", "no", "es", "en", "lo", "un", "por", "qué", "me", "se", "los", "con", "una"},
+}
+PERSIAN_ONLY = set("پچژگ")      # letters Persian has and Arabic doesn't
+
+
+def _script_arabic(c: str) -> bool:
+    return "\u0600" <= c <= "\u06ff" or "\ufb50" <= c <= "\ufdff" or "\ufe70" <= c <= "\ufeff"
+
+
+def guess_lang(text: str) -> str:
+    """The language of a subtitle from its text: 'fa', 'ar', 'en', 'sv', 'de', 'fr', 'es', or '' when it can't tell."""
+    sample = text[:60000]
+    letters = [c for c in sample if c.isalpha()]
+    if not letters:
+        return ""
+    arabic = [c for c in letters if _script_arabic(c)]
+    if len(arabic) / len(letters) > 0.15:          # Persian or Arabic script (tags and names in Latin don't matter)
+        return "fa" if sum(1 for c in arabic if c in PERSIAN_ONLY) >= 3 else "ar"
+    words = re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)?", re.sub(r"<[^>]*>|\{[^}]*\}", " ", sample).lower())
+    if len(words) < 30:
+        return ""
+    score = {l: sum(1 for w in words if w in ws) / len(words) for l, ws in STOPWORDS.items()}
+    best = max(score, key=score.get)
+    return best if score[best] > 0.08 else ""
+
+
+def lang_from_name(filename: str) -> str:
+    """A language named at the END of a file name ("Movie.2010.fa.srt", "Movie Farsi.srt").
+    Words inside the title don't count: "En man som heter Ove" is not English."""
+    toks = norm(Path(filename).stem).split()
+    for i in range(len(toks) - 1, max(len(toks) - 4, 0), -1):   # the last three words, never the first one
+        for lang, ws in LANG_WORDS.items():
+            if toks[i] in ws:
+                return lang
+    return ""
+
+
 def detect_lang(filename: str, data: bytes) -> str:
-    words = set(norm(Path(filename).stem).split())
-    for lang, ws in LANG_WORDS.items():
-        if words & ws:
-            return lang
-    text = decode(data)
-    letters = [c for c in text[:20000] if c.isalpha()]
-    if letters and sum(1 for c in letters if "؀" <= c <= "ۿ") / len(letters) > 0.3:
-        return "fa"
-    return "en"
+    """What the text is wins; the file name only decides when the text can't (a picture-based .sub, too little text)."""
+    return guess_lang(decode(data)) or lang_from_name(filename) or "en"
 
 
 def decode(data: bytes) -> str:
@@ -148,9 +183,35 @@ class SubDrop:
         return len(c) == 1 or c[0]["score"] - c[1]["score"] >= 0.08
 
     # ---------------------------------------------------------------- placing
-    def place(self, src: Path, key: str, lang: str) -> str:
+    @staticmethod
+    def fits(data: bytes, ext: str, duration_ms: int, strict: bool = True) -> tuple[bytes, str]:
+        """Is this really a subtitle for this movie? Compares when its last line is with how long the movie is.
+        Returns (data to save, note). A subtitle a few percent too long (made for another frame rate) is retimed.
+        Raises ValueError when it clearly belongs to another version or another film (only when strict)."""
+        if ext not in TEXT_EXT:
+            return data, ""
+        from .subcheck import FPS, fmt, last_time_ms, scale_srt   # here, so the two modules don't import each other at start
+        text = decode(data)
+        end = last_time_ms(text)
+        if not end:
+            raise ValueError("This file has no subtitle timings in it, so it isn't a subtitle.")
+        if duration_ms < 600000:
+            return data, ""                      # the movie's length isn't known: nothing to compare
+        if duration_ms + 60000 < end <= duration_ms * 1.065:
+            fixed = scale_srt(text, 1 / FPS)
+            return fixed.encode("utf-8"), f"retimed for the movie's frame rate (it ran to {fmt(end)}, the movie is {fmt(duration_ms)})"
+        if strict and end > duration_ms * 1.065:
+            raise ValueError(f"Doesn't fit this movie: it runs to {fmt(end)} but the movie is {fmt(duration_ms)} long. "
+                             "It's probably for another version or another film.")
+        if strict and end < duration_ms * 0.6:
+            raise ValueError(f"Doesn't fit this movie: the last line is at {fmt(end)} but the movie is {fmt(duration_ms)} long. "
+                             "It may be only one part (CD1) or for another film.")
+        return data, ""
+
+    def place(self, src: Path, key: str, lang: str, strict: bool = True) -> str:
         """Save src next to the movie as <movie>.<lang><ext>. Returns the new file name. Raises ValueError with a
-        message for the person when it can't."""
+        message for the person when it can't. strict: refuse subtitles whose length doesn't fit the movie
+        (off when the person picked the movie themselves)."""
         rows = self.db.query("SELECT * FROM movie_subs WHERE rating_key=?", (key,))
         if not rows or not rows[0]["path"]:
             raise ValueError("That movie isn't in the list any more.")
@@ -161,7 +222,7 @@ class SubDrop:
         dest = video.with_name(f"{video.stem}.{lang}{ext}")
         if dest.exists():
             raise ValueError(f"{video.name} already has a {LANG_NAMES.get(lang, lang)} subtitle; it was not replaced.")
-        data = src.read_bytes()
+        data, note = self.fits(src.read_bytes(), ext, int(rows[0]["duration"] or 0), strict)
         dest.write_bytes(to_utf8(data, ext))
         langs = [x for x in (rows[0]["langs"] or "").split(",") if x] + [lang]
         self.db.execute("UPDATE movie_subs SET langs=? WHERE rating_key=?", (",".join(sorted(set(langs))), key))
@@ -169,7 +230,7 @@ class SubDrop:
             self.plex.scan_path(video.parent)
         except Exception as e:
             log.info("Plex rescan after placing a subtitle failed: %s", e)
-        return dest.name
+        return dest.name + (f" ({note})" if note else "")
 
     def _note(self, entry: dict):
         entry["at"] = time.strftime("%Y-%m-%d %H:%M")
@@ -255,7 +316,7 @@ class SubDrop:
                     self._move(p, inbox / UNMATCHED)
                     self._note({"file": p.name, "ok": False, "message": "Too big for a subtitle file."})
                     continue
-                lang = detect_lang(p.name, p.read_bytes()[:200000])
+                lang = detect_lang(p.name, p.read_bytes())
                 c = self.candidates(p.name, movies)
                 if self.confident(c):
                     try:
@@ -266,8 +327,10 @@ class SubDrop:
                         placed += 1
                         continue
                     except ValueError as e:
-                        self._move(p, inbox / DONE)
-                        self._note({"file": p.name, "ok": False, "lang": lang, "movie": c[0]["title"], "message": str(e)})
+                        misfit = str(e).startswith("Doesn't fit")
+                        self._move(p, inbox / (UNMATCHED if misfit else DONE))   # a misfit waits: maybe it's for another movie
+                        self._note({"file": p.name, "ok": False, "lang": lang, "movie": c[0]["title"],
+                                    "message": str(e) + (" Pick the right movie below, or discard it." if misfit else "")})
                         continue
                 self._move(p, inbox / UNMATCHED)
                 self._note({"file": p.name, "ok": False, "lang": lang,
@@ -301,7 +364,7 @@ class SubDrop:
         for p in sorted(um.iterdir(), key=lambda x: -x.stat().st_mtime)[:40]:
             if p.is_file() and p.suffix.lower() in SUB_EXT:
                 try:
-                    lang = detect_lang(p.name, p.read_bytes()[:200000])
+                    lang = detect_lang(p.name, p.read_bytes())
                 except OSError:
                     lang = "en"
                 out.append({"file": p.name, "lang": lang, "suggest": self.candidates(p.name, movies, 5)})
@@ -311,7 +374,7 @@ class SubDrop:
         p = self.folder() / UNMATCHED / Path(file).name
         if not p.is_file():
             raise ValueError("That file isn't waiting any more.")
-        saved = self.place(p, key, lang)
+        saved = self.place(p, key, lang, strict=False)   # the person chose this movie: their call
         self._move(p, self.folder() / DONE)
         mv = self.db.query("SELECT title, year FROM movie_subs WHERE rating_key=?", (key,))
         self._note({"file": p.name, "ok": True, "lang": lang, "movie": mv[0]["title"] if mv else "",

@@ -777,10 +777,12 @@ function dropCard(d) {
   window._dropMovies = d.movies;
   const waiting = d.waiting.map((w, i) => `<div class="card" style="padding:10px;margin-top:8px">
       <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(w.file)}">${esc(w.file)}</div>
+      ${w.why ? `<div class="meta" style="margin-top:2px">${esc(w.why)}</div>` : ""}
+      <div class="meta fail" id="dropW${i}" hidden></div>
       <div class="actions" style="margin-top:6px;flex-wrap:wrap">
         <input type="text" id="dropM${i}" list="dropMovies" placeholder="Which movie?" value="${w.suggest[0] && w.suggest[0].score > 0.5 ? esc(w.suggest[0].title + (w.suggest[0].year ? " (" + w.suggest[0].year + ")" : "")) : ""}" style="flex:1;min-width:160px">
         <select id="dropL${i}">${langOpt(w.lang)}</select>
-        <button class="small primary" type="button" onclick="dropAssign(${i}, '${esc(w.file).replace(/'/g, "\\'")}')">Save</button>
+        <button class="small primary" type="button" id="dropS${i}" onclick="dropAssign(${i}, '${esc(w.file).replace(/'/g, "\\'")}')">Save</button>
         <button class="small" type="button" onclick="dropDiscard('${esc(w.file).replace(/'/g, "\\'")}')">Remove</button>
       </div></div>`).join("");
   const recent = d.recent.slice(0, 6).map(r => `<div class="meta" style="margin-top:4px"><span class="${r.ok ? "ok" : "fail"}">${r.ok ? "✓" : "✗"}</span> ${esc(r.file)}${r.movie ? " → " + esc(r.movie) : ""} · ${esc(r.message)}</div>`).join("");
@@ -801,11 +803,17 @@ function dropUpload() {
   };
   i.click();
 }
-async function dropAssign(i, file) {
+async function dropAssign(i, file, force = false) {
   const t = val("dropM" + i).value.trim(), m = (window._dropMovies || []).find(m => (m.title + (m.year ? " (" + m.year + ")" : "")) === t) || (window._dropMovies || []).find(m => m.title === t);
   if (!m) { toast("Pick a movie from the list"); return; }
-  try { const r = await api("/api/subdrop/assign", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({file, key: m.key, lang: val("dropL" + i).value})}); toast("Saved as " + r.saved); render(); }
-  catch (e) { toast(e.message); }
+  const warn = $("#dropW" + i), btn = $("#dropS" + i);
+  try { const r = await api("/api/subdrop/assign", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({file, key: m.key, lang: val("dropL" + i).value, force})}); toast("Saved as " + r.saved); render(); }
+  catch (e) {
+    if (/^Doesn't fit/.test(e.message) && !force) {   // checked against the movie you picked: show why, let you decide
+      warn.textContent = e.message; warn.hidden = false;
+      btn.textContent = "Save anyway"; btn.onclick = () => dropAssign(i, file, true);
+    } else toast(e.message);
+  }
 }
 async function dropDiscard(file) {
   try { await api("/api/subdrop/discard", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({file})}); render(); } catch (e) { toast(e.message); }

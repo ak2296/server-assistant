@@ -1042,6 +1042,7 @@ class DropAssign(BaseModel):
     file: str
     key: str = ""
     lang: str = ""
+    force: bool = False
 
 
 @app.post("/api/subdrop/assign")
@@ -1050,9 +1051,12 @@ def subdrop_assign(body: DropAssign):
     if not re.fullmatch(r"[a-z]{2,3}", lang):
         raise HTTPException(400, "Choose a language.")
     try:
-        return {"ok": True, "saved": state.subdrop.assign(body.file, body.key, lang)}
+        return {"ok": True, "saved": state.subdrop.assign(body.file, body.key, lang, body.force)}
     except ValueError as e:
-        raise HTTPException(400, str(e))
+        msg = str(e)
+        if msg.startswith("Doesn't fit"):
+            raise HTTPException(409, msg)   # the page then offers "Save anyway"
+        raise HTTPException(400, msg)
 
 
 @app.post("/api/subdrop/discard")

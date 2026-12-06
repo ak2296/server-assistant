@@ -373,14 +373,17 @@ class SubDrop:
                     lang = detect_lang(p.name, p.read_bytes())
                 except OSError:
                     lang = "en"
-                out.append({"file": p.name, "lang": lang, "suggest": self.candidates(p.name, movies, 5)})
+                why = next((r.get("message", "") for r in self.recent if r.get("file") == p.name and not r.get("ok")), "")
+                out.append({"file": p.name, "lang": lang, "suggest": self.candidates(p.name, movies, 5), "why": why})
         return out
 
-    def assign(self, file: str, key: str, lang: str) -> str:
+    def assign(self, file: str, key: str, lang: str, force: bool = False) -> str:
+        """The person picked the movie. The subtitle is still checked against it (timings, length);
+        force = they saw why it doesn't seem to fit and want it saved anyway."""
         p = self.folder() / UNMATCHED / Path(file).name
         if not p.is_file():
             raise ValueError("That file isn't waiting any more.")
-        saved = self.place(p, key, lang, strict=False)   # the person chose this movie: their call
+        saved = self.place(p, key, lang, strict=not force)
         self._move(p, self.folder() / DONE)
         mv = self.db.query("SELECT title, year FROM movie_subs WHERE rating_key=?", (key,))
         self._note({"file": p.name, "ok": True, "lang": lang, "movie": mv[0]["title"] if mv else "",

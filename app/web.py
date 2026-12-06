@@ -882,7 +882,8 @@ def music_library():
 @app.get("/api/movies/quality")
 def movies_quality():
     q = state.quality.data
-    return {"dups": q.get("dup_movies", []), "sd": q.get("sd_movies", []), "at": q.get("at", "")}
+    dups = [d for d in q.get("dup_movies", []) if not quality.parts_of_one(d.get("copies", []))]   # also for lists made before parts were told apart
+    return {"dups": dups, "sd": q.get("sd_movies", []), "at": q.get("at", "")}
 
 
 @app.post("/api/music/library/check")

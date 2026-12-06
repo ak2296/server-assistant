@@ -75,10 +75,17 @@ def lookup_artist(name: str, owned: set[str] | None = None) -> tuple[str, str]:
     return "", "AMBIGUOUS"
 
 
-def artist_candidates(name: str, owned: set[str]) -> list[dict]:
-    """For the 'Wrong artist?' picker: who could this folder be, and what do they have in common with your albums."""
+def _loose_candidates(query: str) -> list[dict]:
+    """MusicBrainz artists for a name typed by the person ("AC DC", "Mahmoud Khan Mahmoudi"...): best matches first."""
+    data = _get("artist/", {"query": query, "limit": 8})
+    return [a for a in data.get("artists", []) if int(a.get("score", 0)) >= 50]
+
+
+def artist_candidates(name: str, owned: set[str], query: str = "") -> list[dict]:
+    """For the 'Wrong artist?' picker: who could this folder be, and what do they have in common with your albums.
+    query: another name to search for (the folder's name found nothing)."""
     out = []
-    for a in _exact_candidates(name)[:5] or []:
+    for a in (_loose_candidates(query)[:6] if query else _exact_candidates(name)[:5]) or []:
         try:
             hits, recent = _overlap(a["id"], owned)
         except Exception:

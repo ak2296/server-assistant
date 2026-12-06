@@ -732,7 +732,9 @@ def status():
     counts["new"] = max(0, counts.get("new", 0) - up)
     return {
         **_library_info(),
-        "unmatched_artists": [r["folder"] for r in state.db.query("SELECT folder FROM artists WHERE mbid='' AND COALESCE(mb_name,'')<>'AMBIGUOUS' AND folder NOT IN (SELECT artist FROM releases)")],
+        "unmatched_artists": [r["folder"] for r in state.db.query("SELECT folder FROM artists WHERE mbid='' AND COALESCE(mb_name,'')<>'AMBIGUOUS' "
+                                                                  "AND folder NOT IN (SELECT artist FROM releases) AND folder NOT IN (SELECT artist FROM skipped_artists) "
+                                                                  "AND folder NOT IN (SELECT folder FROM artist_pins) ORDER BY folder COLLATE NOCASE")],
         "ambiguous_artists": [r["folder"] for r in state.db.query("SELECT folder FROM artists WHERE mbid='' AND mb_name='AMBIGUOUS'")],
         "release_counts": counts,
         "release_check": state.release_progress,
@@ -827,10 +829,11 @@ def _owned_for(folder: str) -> set[str]:
 
 
 @app.get("/api/artist/candidates")
-async def artist_candidates(folder: str):
-    """Artists that share this folder's name, with what tells them apart, so you can say which one is yours."""
+async def artist_candidates(folder: str, q: str = ""):
+    """Artists that share this folder's name (or match q, a name you typed), with what tells them apart,
+    so you can say which one is yours."""
     try:
-        return await asyncio.get_running_loop().run_in_executor(None, lambda: releases.artist_candidates(folder, _owned_for(folder)))
+        return await asyncio.get_running_loop().run_in_executor(None, lambda: releases.artist_candidates(folder, _owned_for(folder), q.strip()[:100]))
     except Exception as e:
         raise HTTPException(502, "MusicBrainz didn't answer: " + str(e)[:120])
 

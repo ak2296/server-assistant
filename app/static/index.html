@@ -535,16 +535,20 @@ async function fixMatch(key, title, year) {
   go();
 }
 /* Two artists can share a name. This lets you say which one the folder really is. */
-async function pickArtist(folder) {
+async function pickArtist(folder, q = "") {
   document.getElementById("artistDlg")?.remove();
   const d = document.createElement("div"); d.id = "artistDlg";
   d.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:50;display:flex;align-items:flex-start;justify-content:center;padding:16px;overflow:auto";
-  d.innerHTML = `<div class="card" style="max-width:520px;width:100%"><div class="title" style="font-size:16px">Which "${esc(folder)}" is yours?</div><div class="hint" id="adBody" style="margin-top:8px">Looking them up…</div>
+  d.innerHTML = `<div class="card" style="max-width:520px;width:100%"><div class="title" style="font-size:16px">Which "${esc(folder)}" is yours?</div>
+    <form id="adForm" class="row" style="margin-top:10px;gap:8px;align-items:flex-end"><div class="field grow" style="margin-bottom:0"><label class="l" for="adQ">Search MusicBrainz for another name</label>
+      <input type="text" id="adQ" value="${esc(q || folder)}"></div><button class="small primary" type="submit">Search</button></form>
+    <div class="hint" id="adBody" style="margin-top:8px">Looking them up…</div>
     <div class="actions" style="margin-top:12px"><button class="small" onclick="document.getElementById('artistDlg').remove()">Close</button></div></div>`;
   d.onclick = e => { if (e.target === d) d.remove(); };
   document.body.appendChild(d);
+  $("#adForm").onsubmit = e => { e.preventDefault(); pickArtist(folder, $("#adQ").value.trim()); };
   try {
-    const c = await api("/api/artist/candidates?folder=" + encodeURIComponent(folder));
+    const c = await api("/api/artist/candidates?folder=" + encodeURIComponent(folder) + (q ? "&q=" + encodeURIComponent(q) : ""));
     const body = document.getElementById("adBody"); if (!body) return;
     body.innerHTML = c.length ? c.map(x => `<div class="card" style="margin:8px 0;padding:10px">
         <div class="title" style="font-size:14px">${esc(x.name)}${x.note ? ` <span class="muted">(${esc(x.note)})</span>` : ""}</div>
@@ -554,7 +558,7 @@ async function pickArtist(folder) {
         + `<div class="card" style="margin:8px 0;padding:10px"><div class="title" style="font-size:14px">None of these</div>
             <div class="meta">Hide everything listed for "${esc(folder)}" now; later only releases that match albums you own are offered.</div>
             <div class="actions"><button class="small" data-m="none" data-f="${esc(folder)}" onclick="pinArtist(this)">None of these</button></div></div>`
-      : `MusicBrainz knows no artist with exactly this name. <div class="actions"><button class="small" data-m="none" data-f="${esc(folder)}" onclick="pinArtist(this)">Hide what's listed for ${esc(folder)}</button></div> Or use <b>Skip this artist</b> if the folder isn't a band.`;
+      : `MusicBrainz found ${q ? "no artist for that search. Try another spelling, or the name in its original language." : "no artist with exactly this name. Type another spelling above and press Search."} <div class="actions"><button class="small" data-m="none" data-f="${esc(folder)}" onclick="pinArtist(this)">Hide what's listed for ${esc(folder)}</button></div> Or use <b>Skip this artist</b> if the folder isn't a band.`;
   } catch (e) { const b = document.getElementById("adBody"); if (b) b.textContent = e.message; }
 }
 async function pinArtist(btn) {
@@ -615,7 +619,8 @@ async function renderMusicLibrary(my, st) {
   const p = L.progress;
   const state = p.running ? `<span class="warn">Checking ${p.step === "similar" ? "similar artists" : "albums"} ${p.done}/${p.total}…</span>`
     : `Last check ${esc(p.last_run || "not yet")}${p.next ? ", next " + esc(p.next) : ""} · <a href="#" onclick="event.preventDefault();api('/api/music/library/check',{method:'POST'}).then(()=>{toast('Checking your music library…');setTimeout(render,2000)})">Check now</a>`;
-  const tabs = [["incomplete", "Incomplete albums", L.incomplete.length], ["covers", "No cover", L.no_cover.length], ["low", "Low quality", L.low.length], ["similar", "Artists like yours", L.similar.length]];
+  const un = (st && st.unmatched_artists) || [];
+  const tabs = [["incomplete", "Incomplete albums", L.incomplete.length], ["covers", "No cover", L.no_cover.length], ["low", "Low quality", L.low.length], ["unmatched", "Not matched", un.length], ["similar", "Artists like yours", L.similar.length]];
   let body = "";
   if (libTab === "incomplete") body = L.incomplete.length ? `<div class="card">${pageOf("libinc", L.incomplete).map(a => `<div class="kv" style="padding:6px 0;gap:10px;align-items:center">
       <span class="row" style="gap:10px;align-items:center;min-width:0">${a.thumb ? `<img alt="" loading="lazy" src="${thumb(a.thumb, 80)}" style="width:40px;height:40px;border-radius:6px;object-fit:cover">` : ""}<span style="min-width:0"><span style="color:var(--text)">${esc(a.title)}</span>${a.year ? ` <span class="muted">${esc(a.year)}</span>` : ""}<br><span class="meta">${esc(a.artist)}</span></span></span>
@@ -631,6 +636,11 @@ async function renderMusicLibrary(my, st) {
       <span style="white-space:nowrap">${esc(a.codec)} ~${a.kbps} kbps</span></div>`).join("")}${pager("liblow", L.low.length)}</div>
       <div class="hint" style="margin-top:6px">Albums where most tracks are lossy files under 192 kbps. A better copy is worth getting when you find one.</div>`
     : `<div class="empty">${p.last_run ? "No low-quality albums." : "Not checked yet."}</div>`;
+  if (libTab === "unmatched") body = un.length ? `<div class="card">${pageOf("libun", un).map(a => `<div class="kv" style="padding:6px 0;gap:10px;align-items:center">
+      <span style="color:var(--text);min-width:0;overflow-wrap:anywhere">${esc(a)}</span>
+      <span style="white-space:nowrap"><button class="small primary" data-a="${esc(a)}" onclick="pickArtist(this.dataset.a)">Find</button> <button class="small" data-a="${esc(a)}" onclick="skipArtist(this.dataset.a).then(render)">Skip</button></span></div>`).join("")}${pager("libun", un.length)}</div>
+      <div class="hint" style="margin-top:6px">Artist folders that no music source knows by this name, so their new albums can't be checked. Use Find to search under another spelling and pick the right artist, or Skip if the folder isn't an artist.</div>`
+    : `<div class="empty">Every artist folder is matched.</div>`;
   if (libTab === "similar") body = L.similar.length ? `<div class="stack relgrid">${pageOf("libsim", L.similar).map(a => `<div class="card rel"><div class="row">
       <div class="cover" style="background-image:url('${esc(a.picture)}');border-radius:50%"></div>
       <div class="grow"><div class="title">${esc(a.name)}</div>
@@ -680,8 +690,7 @@ async function renderMusic() {
   else if (rc.last_run) sub += ` · new releases checked ${esc(rc.last_run)}${rc.next ? ", next " + esc(rc.next) : ""}`;
   if (!rc.running) sub += ` · <a href="#" onclick="event.preventDefault();api('/api/check-releases',{method:'POST'}).then(()=>{toast('Checking for new releases…');setTimeout(render,1500)})">Check now</a>`;
   const un = st.unmatched_artists;  // hidden by default; one tap shows the list
-  if (un.length) sub += ` · <a href="#" class="muted" onclick="showUnmatched = !showUnmatched; render(); return false">${un.length} not matched ${showUnmatched ? "▲" : "▼"}</a>`
-    + (showUnmatched ? `<br><span class="muted">No match on any music source for: ${un.map(esc).join(", ")}</span>` : "");
+  if (un.length) sub += ` · <a href="#" onclick="musicFilter='library';libTab='unmatched';savePrefs();render();return false">${un.length} not matched</a>`;
   const amb = st.ambiguous_artists || [];
   if (amb.length) sub += `<br><span class="warn">${amb.length} artist${amb.length === 1 ? " shares its name" : "s share their names"} with others: </span>` + amb.map(a => `<a href="#" data-a="${esc(a)}" onclick="pickArtist(this.dataset.a); return false">${esc(a)}</a>`).join(", ");
   setSub(my, sub);

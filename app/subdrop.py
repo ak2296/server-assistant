@@ -265,6 +265,43 @@ class SubDrop:
                     out = inbox / f"{out.stem} ({int(time.time())}){out.suffix}"
                 shutil.copyfile(f, out)
 
+    def _open_folders(self, inbox: Path, now: float):
+        """A folder dropped into the inbox (an unpacked download such as "After.the.Storm.2016.Subjoo"): take its
+        subtitles and archives out, then put the folder in Done. A subtitle inside with a name that says nothing
+        ("Subjoo.srt") is renamed after the folder, which usually names the movie."""
+        movies = None
+        for d in inbox.iterdir():
+            if not d.is_dir() or d.name in (DONE, UNMATCHED) or d.name.startswith("."):
+                continue
+            try:
+                inside = [f for f in d.rglob("*") if f.is_file()]
+                if not inside or any(now - f.stat().st_mtime < SETTLE_SECONDS for f in inside):
+                    continue      # empty, or still being copied
+                if movies is None:
+                    movies = self.movies()
+                took = 0
+                for f in inside:
+                    ext = f.suffix.lower()
+                    if ext not in SUB_EXT and ext not in ARCHIVE_EXT:
+                        continue
+                    if ext in SUB_EXT and not (0 < f.stat().st_size <= MAX_BYTES):
+                        continue
+                    name = f.name
+                    if ext in SUB_EXT and not self.confident(self.candidates(f.name, movies)) \
+                            and self.confident(self.candidates(d.name + ext, movies)):
+                        name = d.name + ext
+                    out = inbox / name
+                    if out.exists():
+                        out = inbox / f"{out.stem} ({int(time.time())}){out.suffix}"
+                    shutil.copyfile(f, out)
+                    os.utime(out, (now - SETTLE_SECONDS - 1, now - SETTLE_SECONDS - 1))   # ready to be matched now
+                    took += 1
+                self._move(d, inbox / DONE)
+                if not took:
+                    self._note({"file": d.name, "ok": False, "message": "This folder had no subtitle file in it."})
+            except OSError as e:
+                log.info("Subtitle inbox folder %s: %s", d.name, e)
+
     def _unpack(self, a: Path, inbox: Path):
         """Subtitles often come zipped or as .rar: take the subtitle files out, then put the archive in Done.
         .zip is opened directly; .rar and .7z need 7-Zip, which is fetched once the first time one shows up."""
@@ -305,6 +342,7 @@ class SubDrop:
         if inbox is None:
             return 0
         now = time.time()
+        self._open_folders(inbox, now)
         files = [p for p in inbox.iterdir() if p.is_file() and now - p.stat().st_mtime > SETTLE_SECONDS]
         archives = [p for p in files if p.suffix.lower() in ARCHIVE_EXT]
         for z in archives:
@@ -354,8 +392,11 @@ class SubDrop:
         cut = time.time() - days * 86400
         for p in done.iterdir():
             try:
-                if p.is_file() and p.stat().st_mtime < cut:
-                    p.unlink()
+                if p.stat().st_mtime < cut:
+                    if p.is_file():
+                        p.unlink()
+                    elif p.is_dir():
+                        shutil.rmtree(p, ignore_errors=True)
             except OSError:
                 pass
 

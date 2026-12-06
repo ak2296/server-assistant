@@ -619,8 +619,8 @@ async function renderMusicLibrary(my, st) {
   let body = "";
   if (libTab === "incomplete") body = L.incomplete.length ? `<div class="card">${pageOf("libinc", L.incomplete).map(a => `<div class="kv" style="padding:6px 0;gap:10px;align-items:center">
       <span class="row" style="gap:10px;align-items:center;min-width:0">${a.thumb ? `<img alt="" loading="lazy" src="${thumb(a.thumb, 80)}" style="width:40px;height:40px;border-radius:6px;object-fit:cover">` : ""}<span style="min-width:0"><span style="color:var(--text)">${esc(a.title)}</span>${a.year ? ` <span class="muted">${esc(a.year)}</span>` : ""}<br><span class="meta">${esc(a.artist)}</span></span></span>
-      <span style="white-space:nowrap">${a.have} of ${a.expected} tracks</span></div>`).join("")}${pager("libinc", L.incomplete.length)}</div>
-      <div class="hint" style="margin-top:6px">Track counts come from Deezer. A deluxe edition there can count more tracks than the edition you have.</div>`
+      <span style="white-space:nowrap;text-align:right">${a.have} of ${a.expected} tracks${a.mbid ? `<br><a href="https://musicbrainz.org/release-group/${esc(a.mbid)}" target="_blank" rel="noopener" style="font-size:13px">See editions</a>` : ""}</span></div>`).join("")}${pager("libinc", L.incomplete.length)}</div>
+      <div class="hint" style="margin-top:6px">Compared with the shortest official edition of each album on MusicBrainz, so remasters and deluxe editions with bonus tracks don't count against your original CD.</div>`
     : `<div class="empty">${p.last_run ? "Every album has all its tracks." : "Not checked yet."}</div>`;
   if (libTab === "covers") body = L.no_cover.length ? `<div class="card">${pageOf("libcov", L.no_cover).map(a => `<div class="kv" style="padding:6px 0;gap:10px;align-items:center">
       <span style="min-width:0"><span style="color:var(--text)">${esc(a.title)}</span>${a.year ? ` <span class="muted">${esc(a.year)}</span>` : ""}<br><span class="meta">${esc(a.artist)}</span></span>
@@ -655,8 +655,8 @@ async function pickCover(key, label) {
   let r;
   try { r = await api(`/api/music/cover-options?key=${encodeURIComponent(key)}`); } catch (e) { $("#cvBody").textContent = e.message; return; }
   $("#cvBody").innerHTML = r.covers.length ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px">${r.covers.map((c, i) => `<button data-i="${i}" style="padding:0;background:none;text-align:left">
-      <img alt="" src="${esc(c.small)}" style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px"><div class="meta">${esc(c.title)}${c.tracks ? " · " + c.tracks + " tracks" : ""}</div></button>`).join("")}</div>`
-    : `<div class="hint">No cover found for this album.</div>`;
+      <img alt="" src="${esc(c.small)}" style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px"><div class="meta">${esc(c.source || "")}${c.tracks ? " · " + c.tracks + " tracks" : ""}</div></button>`).join("")}</div>`
+    : `<div class="hint">No cover found for this album on Cover Art Archive, Apple Music or Deezer.</div>`;
   $("#cvBody").querySelectorAll("button[data-i]").forEach(b => b.onclick = async () => {
     const c = r.covers[+b.dataset.i];
     b.disabled = true;

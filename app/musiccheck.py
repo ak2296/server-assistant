@@ -1,6 +1,8 @@
 """Your music library, checked once a month on the server (Plex for what you have, Deezer for what exists):
 
-* incomplete albums: Plex has fewer tracks than the album has;
+* incomplete albums: Plex has fewer tracks than even the shortest official edition of the album (MusicBrainz lists
+  every edition: the original CD, remasters with bonus tracks, deluxe sets...; only the shortest one counts, so a
+  bonus-track reissue never makes your original CD look incomplete);
 * albums that show without a cover in Plex, with covers to pick from (saved as cover.jpg in the album folder and given to Plex);
 * artists like yours: the artists Deezer relates to the ones you have, ranked by how many of yours point to them.
 
@@ -30,7 +32,7 @@ CREATE TABLE IF NOT EXISTS album_checks (
     title       TEXT,
     year        TEXT,
     have        INTEGER,            -- tracks in Plex
-    expected    INTEGER,            -- tracks the album has (Deezer; 0 = not found)
+    expected    INTEGER,            -- tracks the shortest official edition has (MusicBrainz; 0 = not found)
     has_cover   INTEGER,
     thumb       TEXT,
     at          TEXT
@@ -73,6 +75,37 @@ def _dz(path: str, params: dict | None = None) -> dict:
     return {}
 
 
+COVER_HOSTS = ("dzcdn.net", "mzstatic.com", "coverartarchive.org", "archive.org")   # where covers may come from
+VIDEO_FORMATS = {"dvd", "dvd-video", "dvd-audio", "blu-ray", "vhs", "hd-dvd"}
+
+
+def mb_editions(artist: str, title: str) -> tuple[int, str]:
+    """(tracks on the shortest official edition, MusicBrainz release-group id) for an album; (0, "") when not found.
+    Two MusicBrainz requests (about 2 seconds, its speed limit)."""
+    from . import releases                                  # shares the 1-request-a-second MusicBrainz pace
+    want_t, want_a = library.normalize(title), library.normalize(artist)
+    q = f'releasegroup:"{title.replace(chr(34), "")}" AND artist:"{artist.replace(chr(34), "")}"'
+    groups = releases._get("release-group", {"query": q, "limit": 10}).get("release-groups", []) or []
+    rg = None
+    for g in groups:
+        names = {library.normalize(c.get("name") or (c.get("artist") or {}).get("name", "")) for c in g.get("artist-credit", []) or []}
+        if library.normalize(g.get("title", "")) == want_t and want_a in names:
+            rg = g
+            break
+    if not rg:
+        return 0, ""
+    rels = releases._get("release", {"release-group": rg["id"], "inc": "media", "limit": 100}).get("releases", []) or []
+    totals = []
+    for r in rels:
+        if (r.get("status") or "Official") != "Official":   # promos, bootlegs: not a real edition
+            continue
+        n = sum(int(m.get("track-count") or 0) for m in r.get("media", []) or []
+                if (m.get("format") or "").lower() not in VIDEO_FORMATS)   # a bonus DVD's chapters aren't tracks
+        if n > 0:
+            totals.append(n)
+    return (min(totals) if totals else 0), rg["id"]
+
+
 def find_album(artist: str, title: str) -> list[dict]:
     """Deezer albums with this title by this artist, the plainest edition first."""
     want_a, want_t = library.normalize(artist), library.normalize(title)
@@ -88,6 +121,11 @@ class MusicCheck:
         self.db, self.plex = db, plex
         with db.lock:
             db.conn.executescript(SCHEMA)
+            for col in ("src TEXT", "mbid TEXT"):     # where the track count came from (Deezer before 1.5.45 counted bonus tracks)
+                try:
+                    db.conn.execute(f"ALTER TABLE album_checks ADD COLUMN {col}")
+                except Exception:
+                    pass
             db.conn.commit()
         self.progress = {"running": False, "done": 0, "total": 0, "step": "", "last_run": "", "error": ""}
         self.stop = threading.Event()
@@ -121,18 +159,17 @@ class MusicCheck:
                 self.progress["done"] = i
                 o = old.get(a["key"])
                 expected = o["expected"] if o else None
-                stale = not o or o["have"] != a["have"] or o["title"] != a["title"] or \
+                mbid = (o["mbid"] or "") if o else ""
+                stale = not o or o["src"] != "mb" or o["have"] != a["have"] or o["title"] != a["title"] or \
                     time.mktime(time.strptime(o["at"][:19], "%Y-%m-%dT%H:%M:%S")) < fresh
                 if stale and a["artist"] and a["title"]:
                     try:
-                        hits = find_album(a["artist"], a["title"])
-                        expected = int(hits[0].get("nb_tracks") or 0) if hits else 0
+                        expected, mbid = mb_editions(a["artist"], a["title"])
                     except Exception as e:
                         log.debug("Deezer lookup %s - %s: %s", a["artist"], a["title"], e)
-                    time.sleep(0.4)   # gentle with Deezer
-                self.db.execute("INSERT OR REPLACE INTO album_checks (rating_key, artist, title, year, have, expected, has_cover, thumb, at) VALUES (?,?,?,?,?,?,?,?,?)",
+                self.db.execute("INSERT OR REPLACE INTO album_checks (rating_key, artist, title, year, have, expected, has_cover, thumb, at, src, mbid) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                                 (a["key"], a["artist"], a["title"], a["year"], a["have"], expected or 0, 1 if a["thumb"] else 0, a["thumb"],
-                                 now() if stale else o["at"]))
+                                 now() if stale else o["at"], "mb" if stale else o["src"], mbid))
             self.progress.update(step="similar", done=0)
             self._similar(sorted({a["artist"] for a in albums if a["artist"]}))
             self.progress["last_run"] = time.strftime("%Y-%m-%d %H:%M")
@@ -181,8 +218,8 @@ class MusicCheck:
 
     # ---------- what the page reads ----------
     def incomplete(self) -> list[dict]:
-        return self.db.query("SELECT rating_key AS key, artist, title, year, have, expected, thumb FROM album_checks "
-                             "WHERE expected > 0 AND have > 0 AND have < expected ORDER BY artist COLLATE NOCASE, year")
+        return self.db.query("SELECT rating_key AS key, artist, title, year, have, expected, thumb, mbid FROM album_checks "
+                             "WHERE src='mb' AND expected > 0 AND have > 0 AND have < expected ORDER BY artist COLLATE NOCASE, year")
 
     def no_cover(self) -> list[dict]:
         return self.db.query("SELECT rating_key AS key, artist, title, year FROM album_checks WHERE has_cover=0 ORDER BY artist COLLATE NOCASE, year")
@@ -199,24 +236,62 @@ class MusicCheck:
 
     # ---------- covers ----------
     def cover_options(self, key: str) -> list[dict]:
-        r = self.db.query("SELECT artist, title FROM album_checks WHERE rating_key=?", (key,))
+        """Covers from three places, best first: Cover Art Archive (MusicBrainz's scans of the actual releases),
+        Apple Music and Deezer. Each source is tried on its own; one being down doesn't stop the others."""
+        r = self.db.query("SELECT artist, title, COALESCE(mbid, '') AS mbid FROM album_checks WHERE rating_key=?", (key,))
         if not r:
             return []
+        artist, title, mbid = r[0]["artist"], r[0]["title"], r[0]["mbid"]
         out, seen = [], set()
-        for a in find_album(r[0]["artist"], r[0]["title"])[:6] or []:
-            url = a.get("cover_xl") or a.get("cover_big") or ""
+
+        def add(url, small, label, source, tracks=None):
             if url and url not in seen:
                 seen.add(url)
-                out.append({"url": url, "small": a.get("cover_medium") or url, "title": a.get("title", ""), "tracks": a.get("nb_tracks")})
-        return out
+                out.append({"url": url, "small": small or url, "title": label, "source": source, "tracks": tracks})
+
+        try:   # Cover Art Archive: the front cover of the album, and of its other editions
+            if not mbid:
+                _, mbid = mb_editions(artist, title)
+            if mbid:
+                d = requests.get(f"https://coverartarchive.org/release-group/{mbid}", headers=HEADERS, timeout=20)
+                if d.ok:
+                    for im in d.json().get("images", []) or []:
+                        if im.get("front") or "Front" in (im.get("types") or []):
+                            th = im.get("thumbnails") or {}
+                            add(im.get("image", "").replace("http://", "https://"), (th.get("500") or th.get("large") or "").replace("http://", "https://"),
+                                title, "Cover Art Archive")
+        except Exception as e:
+            log.info("Cover Art Archive for %s - %s: %s", artist, title, e)
+        try:   # Apple Music (iTunes search, no key needed): large square covers
+            d = requests.get("https://itunes.apple.com/search", params={"term": f"{artist} {title}", "entity": "album", "limit": 15},
+                             headers=HEADERS, timeout=20)
+            if d.ok:
+                want_a, want_t = library.normalize(artist), library.normalize(title)
+                for x in d.json().get("results", []) or []:
+                    if library.normalize(x.get("artistName", "")) == want_a and library.normalize(x.get("collectionName", "")) == want_t:
+                        art = x.get("artworkUrl100", "")
+                        if art:
+                            add(art.replace("100x100bb", "1200x1200bb"), art.replace("100x100bb", "600x600bb"),
+                                x.get("collectionName", ""), "Apple Music", x.get("trackCount"))
+        except Exception as e:
+            log.info("Apple Music covers for %s - %s: %s", artist, title, e)
+        try:   # Deezer
+            for x in find_album(artist, title)[:6] or []:
+                add(x.get("cover_xl") or x.get("cover_big") or "", x.get("cover_medium"), x.get("title", ""), "Deezer", x.get("nb_tracks"))
+        except Exception as e:
+            log.info("Deezer covers for %s - %s: %s", artist, title, e)
+        return out[:15]
 
     def set_cover(self, key: str, url: str) -> str:
         """Save the picture as cover.jpg in the album folder and give it to Plex as the album's cover."""
-        if not url.startswith("https://") or "dzcdn.net" not in url.split("/")[2]:
+        host = url.split("/")[2].lower() if url.startswith("https://") and url.count("/") >= 3 else ""
+        if not any(host == h or host.endswith("." + h) for h in COVER_HOSTS):
             raise ValueError("Unknown picture.")
         img = requests.get(url, headers=HEADERS, timeout=30)
         img.raise_for_status()
         data = img.content
+        if not data[:3] == b"\xff\xd8\xff" and not data[:4] == b"\x89PNG":
+            raise ValueError("That address didn't give a picture.")
         saved = ""
         try:   # the album folder = the folder of its first track
             kids = self.plex.get(f"/library/metadata/{key}/children").get("Metadata", [])[:1]

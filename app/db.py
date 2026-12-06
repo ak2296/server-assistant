@@ -63,6 +63,14 @@ CREATE TABLE IF NOT EXISTS alerts (
     title       TEXT,
     body        TEXT
 );
+CREATE TABLE IF NOT EXISTS artist_source_pins (
+    folder      TEXT,               -- your artist folder
+    source      TEXT,               -- deezer | itunes | discogs | audiodb (MusicBrainz picks live in artist_pins)
+    id          TEXT,               -- that site's artist id, chosen with Find
+    name        TEXT,
+    at          TEXT,
+    PRIMARY KEY (folder, source)
+);
 CREATE TABLE IF NOT EXISTS plex_collections (
     rating_key  TEXT PRIMARY KEY,   -- a collection this app made in Plex (only these are ever changed or removed)
     kind        TEXT,               -- director | country

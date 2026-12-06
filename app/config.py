@@ -40,7 +40,13 @@ def load_config(path: str | Path | None = None) -> dict:
     music.setdefault("check_every_hours", 12)
     music.setdefault("exclude", [])       # Plex folders to leave out (audiobooks, podcasts...)
     music.setdefault("catalog_gaps", False)   # also list older albums you do not own
-    music.setdefault("sources", ["musicbrainz", "deezer", "itunes"])  # where to look for new releases
+    music.setdefault("sources", ["musicbrainz", "deezer", "itunes", "discogs", "audiodb"])  # where to look for new releases
+    if not music.get("sources_v2"):   # 1.5.45 added Discogs and TheAudioDB: switch them on once for existing settings
+        music["sources"] = list(dict.fromkeys(list(music["sources"]) + ["discogs", "audiodb"]))
+        music["sources_v2"] = True
+    music.setdefault("discogs_token", "")   # free personal token from discogs.com/settings/developers (needed to search Discogs)
+    music.setdefault("audiodb_key", "123")  # TheAudioDB's free public key
+    music.setdefault("lastfm_key", "")      # free Last.fm API key: more "artists like yours"
     music.setdefault("settle_seconds", 60)
 
     subs = cfg.setdefault("subtitles", {})

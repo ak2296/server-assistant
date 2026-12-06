@@ -4,7 +4,8 @@
   every edition: the original CD, remasters with bonus tracks, deluxe sets...; only the shortest one counts, so a
   bonus-track reissue never makes your original CD look incomplete);
 * albums that show without a cover in Plex, with covers to pick from (saved as cover.jpg in the album folder and given to Plex);
-* artists like yours: the artists Deezer relates to the ones you have, ranked by how many of yours point to them.
+* artists like yours: the artists Deezer and Last.fm (with a free key) relate to the ones you have, ranked by how many
+  of yours point to them.
 
 Everything is stored, so viewers only read results. Albums whose track count hasn't changed aren't looked up again
 for three months, so after the first run a check is quick."""
@@ -75,7 +76,7 @@ def _dz(path: str, params: dict | None = None) -> dict:
     return {}
 
 
-COVER_HOSTS = ("dzcdn.net", "mzstatic.com", "coverartarchive.org", "archive.org")   # where covers may come from
+COVER_HOSTS = ("dzcdn.net", "mzstatic.com", "coverartarchive.org", "archive.org", "theaudiodb.com", "discogs.com")   # where covers may come from
 VIDEO_FORMATS = {"dvd", "dvd-video", "dvd-audio", "blu-ray", "vhs", "hd-dvd"}
 
 
@@ -117,8 +118,8 @@ def find_album(artist: str, title: str) -> list[dict]:
 
 
 class MusicCheck:
-    def __init__(self, db, plex):
-        self.db, self.plex = db, plex
+    def __init__(self, db, plex, cfg_fn=None):
+        self.db, self.plex, self.cfg_fn = db, plex, cfg_fn   # cfg_fn: the current settings (for the Last.fm key)
         with db.lock:
             db.conn.executescript(SCHEMA)
             for col in ("src TEXT", "mbid TEXT"):     # where the track count came from (Deezer before 1.5.45 counted bonus tracks)
@@ -195,25 +196,42 @@ class MusicCheck:
                     did = int(hit[0]["id"]) if hit else 0
                     self.db.execute("INSERT OR REPLACE INTO artist_deezer (artist, deezer_id, at) VALUES (?,?,?)", (name, did, now()))
                     time.sleep(0.3)
-                if not did:
-                    continue
-                for x in (_dz(f"/artist/{did}/related", {"limit": 20}).get("data") or []):
-                    n = x.get("name") or ""
-                    if not n or library.normalize(n) in mine:
-                        continue
-                    s = score.setdefault(n, {"id": x.get("id"), "picture": x.get("picture_medium") or "", "link": x.get("link") or "",
-                                             "fans": int(x.get("nb_fan") or 0), "because": []})
-                    s["because"].append(name)
-                time.sleep(0.3)
+                if did:
+                    for x in (_dz(f"/artist/{did}/related", {"limit": 20}).get("data") or []):
+                        n = x.get("name") or ""
+                        if not n or library.normalize(n) in mine:
+                            continue
+                        s = score.setdefault(library.normalize(n), {"name": n, "id": x.get("id"), "picture": x.get("picture_medium") or "",
+                                                                    "link": x.get("link") or "", "fans": int(x.get("nb_fan") or 0), "because": []})
+                        if not s["picture"]:
+                            s.update(picture=x.get("picture_medium") or "", id=x.get("id"), fans=int(x.get("nb_fan") or 0))
+                        if name not in s["because"]:
+                            s["because"].append(name)
+                    time.sleep(0.3)
             except Exception as e:
-                log.debug("Similar artists for %s: %s", name, e)
+                log.debug("Similar artists (Deezer) for %s: %s", name, e)
+            key = (self.cfg_fn()["music"].get("lastfm_key") or "").strip() if self.cfg_fn else ""
+            if key:
+                try:   # Last.fm: built from what millions of people listen to, strong on every kind of music
+                    r = requests.get("https://ws.audioscrobbler.com/2.0/", headers=HEADERS, timeout=20,
+                                     params={"method": "artist.getsimilar", "artist": name, "api_key": key, "format": "json", "limit": 20, "autocorrect": 1})
+                    for x in ((r.json().get("similarartists") or {}).get("artist") or []) if r.ok else []:
+                        n = x.get("name") or ""
+                        if not n or library.normalize(n) in mine or float(x.get("match") or 0) < 0.2:
+                            continue
+                        s = score.setdefault(library.normalize(n), {"name": n, "id": 0, "picture": "", "link": x.get("url") or "", "fans": 0, "because": []})
+                        if name not in s["because"]:
+                            s["because"].append(name)
+                    time.sleep(0.25)
+                except Exception as e:
+                    log.debug("Similar artists (Last.fm) for %s: %s", name, e)
         if not score:
             return
         with self.db.lock:
             self.db.conn.execute("DELETE FROM similar_artists")
-            for n, s in score.items():
-                self.db.conn.execute("INSERT INTO similar_artists (name, deezer_id, picture, link, fans, because, at) VALUES (?,?,?,?,?,?,?)",
-                                     (n, s["id"], s["picture"], s["link"], s["fans"], json.dumps(s["because"][:8]), now()))
+            for s in score.values():
+                self.db.conn.execute("INSERT OR REPLACE INTO similar_artists (name, deezer_id, picture, link, fans, because, at) VALUES (?,?,?,?,?,?,?)",
+                                     (s["name"], s["id"], s["picture"], s["link"], s["fans"], json.dumps(s["because"][:8]), now()))
             self.db.conn.commit()
 
     # ---------- what the page reads ----------
@@ -236,8 +254,9 @@ class MusicCheck:
 
     # ---------- covers ----------
     def cover_options(self, key: str) -> list[dict]:
-        """Covers from three places, best first: Cover Art Archive (MusicBrainz's scans of the actual releases),
-        Apple Music and Deezer. Each source is tried on its own; one being down doesn't stop the others."""
+        """Covers from five places, best first: Cover Art Archive (MusicBrainz's scans of the actual releases),
+        Apple Music, TheAudioDB, Discogs (with a token) and Deezer. Each source is tried on its own; one being down
+        doesn't stop the others."""
         r = self.db.query("SELECT artist, title, COALESCE(mbid, '') AS mbid FROM album_checks WHERE rating_key=?", (key,))
         if not r:
             return []
@@ -275,6 +294,23 @@ class MusicCheck:
                                 x.get("collectionName", ""), "Apple Music", x.get("trackCount"))
         except Exception as e:
             log.info("Apple Music covers for %s - %s: %s", artist, title, e)
+        try:   # TheAudioDB (free public key)
+            from . import musicsources
+            for x in (musicsources._audiodb("searchalbum.php", {"s": artist, "a": title}).get("album") or [])[:4]:
+                if library.normalize(x.get("strAlbum", "")) == library.normalize(title) and x.get("strAlbumThumb"):
+                    add(x["strAlbumThumb"], x["strAlbumThumb"] + "/preview", x.get("strAlbum", ""), "TheAudioDB")
+        except Exception as e:
+            log.info("TheAudioDB covers for %s - %s: %s", artist, title, e)
+        try:   # Discogs (needs the free token in Settings): photos of the actual records, many editions
+            from . import musicsources
+            tok = (self.cfg_fn()["music"].get("discogs_token") or "").strip() if self.cfg_fn else ""
+            if tok:
+                musicsources.KEYS["discogs"] = tok
+                for x in (musicsources._discogs("/database/search", {"artist": artist, "release_title": title, "type": "master", "per_page": 5}).get("results") or []):
+                    if x.get("cover_image") and "spacer.gif" not in x["cover_image"]:
+                        add(x["cover_image"], x.get("thumb") or x["cover_image"], x.get("title", ""), "Discogs")
+        except Exception as e:
+            log.info("Discogs covers for %s - %s: %s", artist, title, e)
         try:   # Deezer
             for x in find_album(artist, title)[:6] or []:
                 add(x.get("cover_xl") or x.get("cover_big") or "", x.get("cover_medium"), x.get("title", ""), "Deezer", x.get("nb_tracks"))

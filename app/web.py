@@ -17,7 +17,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
-from . import backup, netfetch, tailnet, discovery, library, plex, plexlib, plexlive, plexfix, plexcollections, musiccheck, quality, qbit, qbmanager, releases, safety, sorter, films, subcheck, subdrop, subsources, subtitles, system, unseen
+from . import backup, musicsources, netfetch, tailnet, discovery, library, plex, plexlib, plexlive, plexfix, plexcollections, musiccheck, quality, qbit, qbmanager, releases, safety, sorter, films, subcheck, subdrop, subsources, subtitles, system, unseen
 from .config import DATA, ROOT, VERSION, load_config, save_config
 from .db import DB
 
@@ -75,7 +75,7 @@ class State:
             self.schedule.seed(["subtitle_search", "subtitle_files", "folder_walk", "movie_list"])
         self.fix = plexfix.PlexFix(self.plex, DATA)
         self.disk_alerted: dict[str, float] = {}
-        self.musiccheck = musiccheck.MusicCheck(self.db, self.plex)
+        self.musiccheck = musiccheck.MusicCheck(self.db, self.plex, lambda: self.cfg)
         self.quality = quality.Quality(self.plex, DATA)
         self.kick_music = threading.Event()
         self.collections = plexcollections.Collections(self.plex, self.db, lambda: self.cfg)
@@ -734,7 +734,8 @@ def status():
         **_library_info(),
         "unmatched_artists": [r["folder"] for r in state.db.query("SELECT folder FROM artists WHERE mbid='' AND COALESCE(mb_name,'')<>'AMBIGUOUS' "
                                                                   "AND folder NOT IN (SELECT artist FROM releases) AND folder NOT IN (SELECT artist FROM skipped_artists) "
-                                                                  "AND folder NOT IN (SELECT folder FROM artist_pins) ORDER BY folder COLLATE NOCASE")],
+                                                                  "AND folder NOT IN (SELECT folder FROM artist_pins) AND folder NOT IN (SELECT folder FROM artist_source_pins) "
+                                                                  "ORDER BY folder COLLATE NOCASE")],
         "plex_artists": _unmatched_plex(),
         "ambiguous_artists": [r["folder"] for r in state.db.query("SELECT folder FROM artists WHERE mbid='' AND mb_name='AMBIGUOUS'")],
         "release_counts": counts,
@@ -869,6 +870,77 @@ async def artist_candidates(folder: str, q: str = ""):
         return await asyncio.get_running_loop().run_in_executor(None, lambda: releases.artist_candidates(folder, _owned_for(folder), q.strip()[:100]))
     except Exception as e:
         raise HTTPException(502, "MusicBrainz didn't answer: " + str(e)[:120])
+
+
+@app.get("/api/artist/find")
+async def artist_find(folder: str, q: str = ""):
+    """Find: who could this folder be, on every music source at once (MusicBrainz, Deezer, Apple Music, Discogs,
+    TheAudioDB). Each answer says how many of your albums that artist has, so the right one stands out."""
+    name = (q or folder).strip()[:100]
+    owned = _owned_for(folder)
+    m = state.cfg["music"]
+    musicsources.KEYS.update(discogs=(m.get("discogs_token") or "").strip(), audiodb=(m.get("audiodb_key") or "123").strip())
+    target = library.normalize(name)
+
+    def one(src):
+        search, albums, label = musicsources.SEARCH[src]
+        out = []
+        cands = search(name)
+        cands.sort(key=lambda a: (library.normalize(a["name"]) != target, -a.get("fans", 0)))   # exact names first
+        for a in cands[:3]:
+            try:
+                rels = albums(a["id"])
+            except Exception:
+                rels = []
+            titles = [r["title"] for r in rels]
+            hits = sum(1 for t in set(titles) if library.is_owned(t, owned))
+            recent = [r["title"] for r in sorted(rels, key=lambda r: r["date"], reverse=True)[:3]]
+            out.append({"source": src, "label": label, "id": a["id"], "name": a["name"], "note": a.get("note", ""), "url": a.get("url", ""),
+                        "owned": hits, "count": len(set(titles)), "recent": recent})
+        return out
+
+    def run_all():
+        import concurrent.futures as cf
+        res = []
+        srcs = [s for s in ("deezer", "itunes", "discogs", "audiodb")]
+        with cf.ThreadPoolExecutor(5) as ex:
+            futs = {ex.submit(one, s): s for s in srcs}
+            futs[ex.submit(lambda: releases.artist_candidates(folder, owned, q.strip()[:100]))] = "musicbrainz"
+            for f in cf.as_completed(futs):
+                try:
+                    r = f.result()
+                except Exception as e:
+                    log.info("Find on %s failed: %s", futs[f], e)
+                    continue
+                if futs[f] == "musicbrainz":
+                    r = [{"source": "musicbrainz", "label": "MusicBrainz", "id": x["mbid"], "name": x["name"],
+                          "note": " · ".join(v for v in (x.get("note"), x.get("type"), x.get("country"), f"since {x['begin']}" if x.get("begin") else "") if v),
+                          "url": f"https://musicbrainz.org/artist/{x['mbid']}", "owned": x["owned"], "count": 0, "recent": x["recent"]} for x in r]
+                res += r
+        res.sort(key=lambda r: (-r["owned"], library.normalize(r["name"]) != target))
+        return res
+    return await asyncio.get_running_loop().run_in_executor(None, run_all)
+
+
+class SourcePin(BaseModel):
+    folder: str
+    source: str
+    id: str
+    name: str = ""
+
+
+@app.post("/api/artist/pin-source")
+def artist_pin_source(body: SourcePin):
+    """You picked the artist on a site with Find: that site's releases for this folder come from that artist only."""
+    if body.source == "musicbrainz":
+        return artist_pin(PinBody(folder=body.folder, mbid=body.id))
+    if body.source not in musicsources.SEARCH:
+        raise HTTPException(400, "Unknown source.")
+    state.db.execute("INSERT OR REPLACE INTO artist_source_pins (folder, source, id, name, at) VALUES (?,?,?,?,datetime('now'))",
+                     (body.folder, body.source, body.id, body.name[:200]))
+    state.release_queue.add(body.folder)
+    state.kick_releases.set()
+    return {"ok": True}
 
 
 class PinBody(BaseModel):
@@ -1614,7 +1686,8 @@ def get_settings():
         "music": {"exclude": m.get("exclude", []), "mode": _folder_mode(m["library"]), "custom": _as_list(m["library"]), "in_use": m["roots"],
                   "download_folders": m["download_folders"], "lookback_days": m["lookback_days"],
                   "release_types": m["release_types"], "album_folder_format": m["album_folder_format"],
-                  "sources": m["sources"], "catalog_gaps": bool(m.get("catalog_gaps"))},
+                  "sources": m["sources"], "catalog_gaps": bool(m.get("catalog_gaps")),
+                  "discogs_token": SECRET if m.get("discogs_token") else "", "lastfm_key": SECRET if m.get("lastfm_key") else ""},
         "updates": {"auto": bool(c["updates"].get("auto")), "repo": c["updates"].get("repo", "")},
         "tailnet": {k: c["tailnet"].get(k, "") for k in ("enabled", "mode", "name", "authkey", "helper_url")},
         "backup": {"enabled": bool(c["backup"].get("enabled")), "folder": c["backup"].get("folder", ""),
@@ -1726,7 +1799,10 @@ def save_settings(body: SettingsBody):
         if c["backup"]["enabled"] and not c["backup"]["folder"]:
             raise HTTPException(400, "Choose a folder for the backups, or turn backups off.")
     if "sources" in bm:
-        m["sources"] = [x for x in bm["sources"] if x in ("musicbrainz", "deezer", "itunes")] or ["musicbrainz"]
+        m["sources"] = [x for x in bm["sources"] if x in ("musicbrainz", "deezer", "itunes", "discogs", "audiodb")] or ["musicbrainz"]
+    for k in ("discogs_token", "lastfm_key"):
+        if k in bm and bm[k] != SECRET:
+            m[k] = str(bm[k] or "").strip()
     if bm.get("album_folder_format"):
         m["album_folder_format"] = bm["album_folder_format"]
     if has(body.movies, "mode"):

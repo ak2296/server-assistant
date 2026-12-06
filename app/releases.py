@@ -143,11 +143,17 @@ def _candidates(db: DB, cfg: dict, folder: str, owned: set[str] | None = None) -
         except Exception as e:
             log.warning("MusicBrainz failed for %s: %s", folder, e)
 
-    for name in ("deezer", "itunes"):
-        if name not in sources:
+    musicsources.KEYS.update(discogs=(music.get("discogs_token") or "").strip(), audiodb=(music.get("audiodb_key") or "123").strip())
+    picked = {r["source"]: r["id"] for r in db.query("SELECT source, id FROM artist_source_pins WHERE folder=?", (folder,))}
+    for name in ("deezer", "itunes", "discogs", "audiodb"):
+        if name not in sources and name not in picked:
             continue
         try:
-            for r in musicsources.SOURCES[name](folder, known, strict=bool(pin)):
+            if name in picked:     # you picked this artist on that site with Find: their releases, nobody else's
+                rows = musicsources.SEARCH[name][1](picked[name])
+            else:
+                rows = musicsources.SOURCES[name](folder, known, strict=bool(pin or picked))
+            for r in rows:
                 found.append({**r, "src": name})
         except Exception as e:
             log.warning("%s failed for %s: %s", name, folder, e)
@@ -178,7 +184,8 @@ def check_artist(db: DB, cfg: dict, folder: str) -> int:
         d = g["date"]
         if len(d) < 4:
             continue
-        if d < cutoff:
+        # a year without a day (Discogs, TheAudioDB): this year or last year counts as recent, older as old
+        if (d + "-12-31" if len(d) == 4 else d) < cutoff:
             # older albums you don't own: the "Missing albums" list (off by default)
             if music.get("catalog_gaps") and g["type"] == "Album" and not g["secondary"] and not library.is_owned(g["title"], owned):
                 if not is_seen(g["title"]):
@@ -207,7 +214,7 @@ def check_artist(db: DB, cfg: dict, folder: str) -> int:
 
 
 _RANK = {"got": 0, "wanted": 1, "skipped": 2, "new": 3, "gap": 4}
-_SRC = {"musicbrainz": 0, "deezer": 1, "itunes": 2}
+_SRC = {"musicbrainz": 0, "deezer": 1, "itunes": 2, "discogs": 3, "audiodb": 4}
 
 
 def dedupe_releases(db: DB) -> int:

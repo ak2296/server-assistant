@@ -539,27 +539,36 @@ async function pickArtist(folder, q = "") {
   document.getElementById("artistDlg")?.remove();
   const d = document.createElement("div"); d.id = "artistDlg";
   d.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:50;display:flex;align-items:flex-start;justify-content:center;padding:16px;overflow:auto";
-  d.innerHTML = `<div class="card" style="max-width:520px;width:100%"><div class="title" style="font-size:16px">Which "${esc(folder)}" is yours?</div>
-    <form id="adForm" class="row" style="margin-top:10px;gap:8px;align-items:flex-end"><div class="field grow" style="margin-bottom:0"><label class="l" for="adQ">Search MusicBrainz for another name</label>
+  d.innerHTML = `<div class="card" style="max-width:560px;width:100%"><div class="title" style="font-size:16px">Which "${esc(folder)}" is yours?</div>
+    <form id="adForm" class="row" style="margin-top:10px;gap:8px;align-items:flex-end"><div class="field grow" style="margin-bottom:0"><label class="l" for="adQ">Search under another name</label>
       <input type="text" id="adQ" value="${esc(q || folder)}"></div><button class="small primary" type="submit">Search</button></form>
-    <div class="hint" id="adBody" style="margin-top:8px">Looking them up…</div>
+    <div class="hint" id="adBody" style="margin-top:8px">Searching MusicBrainz, Deezer, Apple Music, Discogs and TheAudioDB…</div>
     <div class="actions" style="margin-top:12px"><button class="small" onclick="document.getElementById('artistDlg').remove()">Close</button></div></div>`;
   d.onclick = e => { if (e.target === d) d.remove(); };
   document.body.appendChild(d);
   $("#adForm").onsubmit = e => { e.preventDefault(); pickArtist(folder, $("#adQ").value.trim()); };
   try {
-    const c = await api("/api/artist/candidates?folder=" + encodeURIComponent(folder) + (q ? "&q=" + encodeURIComponent(q) : ""));
+    const c = await api("/api/artist/find?folder=" + encodeURIComponent(folder) + (q ? "&q=" + encodeURIComponent(q) : ""));
     const body = document.getElementById("adBody"); if (!body) return;
-    body.innerHTML = c.length ? c.map(x => `<div class="card" style="margin:8px 0;padding:10px">
-        <div class="title" style="font-size:14px">${esc(x.name)}${x.note ? ` <span class="muted">(${esc(x.note)})</span>` : ""}</div>
-        <div class="meta">${[x.type, x.country, x.begin ? "since " + esc(x.begin) : ""].filter(Boolean).map(esc).join(" · ")}</div>
-        <div class="meta">${x.owned ? `Made ${x.owned} album${x.owned === 1 ? "" : "s"} you already have.` : "None of your albums are theirs."}${x.recent.length ? " Recent: " + x.recent.map(esc).join(", ") + "." : ""}</div>
-        <div class="actions"><button class="small primary" data-m="${esc(x.mbid)}" data-f="${esc(folder)}" onclick="pinArtist(this)">This one</button></div></div>`).join("")
-        + `<div class="card" style="margin:8px 0;padding:10px"><div class="title" style="font-size:14px">None of these</div>
+    window._finds = c;
+    body.innerHTML = (c.length ? c.map((x, i) => `<div class="card" style="margin:8px 0;padding:10px">
+        <div class="title" style="font-size:14px">${esc(x.name)} <span class="pill">${esc(x.label)}</span></div>
+        ${x.note ? `<div class="meta">${esc(x.note)}</div>` : ""}
+        <div class="meta">${x.owned ? `<span class="ok">Has ${x.owned} of your albums.</span>` : "None of your albums are theirs."}${x.recent.length ? " Latest: " + x.recent.map(esc).join(", ") + "." : ""}</div>
+        <div class="actions"><button class="small primary" onclick="pinFound(${i}, this, '${esc(folder).replace(/'/g, "\\'")}')">This one</button>${x.url ? ` <a href="${esc(x.url)}" target="_blank" rel="noopener" style="font-size:14px">Open on ${esc(x.label)}</a>` : ""}</div></div>`).join("")
+        : `Nothing found on any source for "${esc(q || folder)}". Try another spelling, or the name in its original language.`)
+      + `<div class="card" style="margin:8px 0;padding:10px"><div class="title" style="font-size:14px">None of these</div>
             <div class="meta">Hide everything listed for "${esc(folder)}" now; later only releases that match albums you own are offered.</div>
-            <div class="actions"><button class="small" data-m="none" data-f="${esc(folder)}" onclick="pinArtist(this)">None of these</button></div></div>`
-      : `MusicBrainz found ${q ? "no artist for that search. Try another spelling, or the name in its original language." : "no artist with exactly this name. Type another spelling above and press Search."} <div class="actions"><button class="small" data-m="none" data-f="${esc(folder)}" onclick="pinArtist(this)">Hide what's listed for ${esc(folder)}</button></div> Or use <b>Skip this artist</b> if the folder isn't a band.`;
+            <div class="actions"><button class="small" data-m="none" data-f="${esc(folder)}" onclick="pinArtist(this)">None of these</button></div></div>`;
   } catch (e) { const b = document.getElementById("adBody"); if (b) b.textContent = e.message; }
+}
+async function pinFound(i, btn, folder) {
+  const x = window._finds[i];
+  btn.disabled = true;
+  try {
+    await api("/api/artist/pin-source", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({folder, source: x.source, id: x.id, name: x.name})});
+    document.getElementById("artistDlg")?.remove(); toast(`Saved: ${x.name} on ${x.label}. Their releases are being checked.`); render();
+  } catch (e) { toast(e.message); btn.disabled = false; }
 }
 async function pinArtist(btn) {
   btn.disabled = true;
@@ -640,13 +649,13 @@ async function renderMusicLibrary(my, st) {
   if (libTab === "unmatched") body = un.length ? `<div class="card">${pageOf("libun", un).map(a => `<div class="kv" style="padding:6px 0;gap:10px;align-items:center">
       <span style="color:var(--text);min-width:0;overflow-wrap:anywhere">${esc(a)}</span>
       <span style="white-space:nowrap">${px.server && px.keys[a] ? `<a style="font-size:14px;margin-right:8px" target="_blank" rel="noopener" href="https://app.plex.tv/desktop/#!/server/${esc(px.server)}/details?key=${encodeURIComponent("/library/metadata/" + px.keys[a])}">Open in Plex</a>` : ""}<button class="small primary" data-a="${esc(a)}" onclick="pickArtist(this.dataset.a)">Find</button> <button class="small" data-a="${esc(a)}" onclick="skipArtist(this.dataset.a).then(render)">Skip</button></span></div>`).join("")}${pager("libun", un.length)}</div>
-      <div class="hint" style="margin-top:6px">Artist folders that no music source knows by this name, so their new albums can't be checked. <b>Find</b> tells this app who the artist is (it searches MusicBrainz; Plex isn't changed). <b>Open in Plex</b> opens the artist in Plex, where Plex's own "Fix Match" changes what Plex shows. <b>Skip</b> if the folder isn't an artist.</div>`
+      <div class="hint" style="margin-top:6px">Artist folders that no music source knows by this name, so their new albums can't be checked. <b>Find</b> searches MusicBrainz, Deezer, Apple Music, Discogs and TheAudioDB at once and shows which artist has your albums; pick one and its new releases are checked (Plex isn't changed). <b>Open in Plex</b> opens the artist in Plex, where Plex's own "Fix Match" changes what Plex shows. <b>Skip</b> if the folder isn't an artist.</div>`
     : `<div class="empty">Every artist folder is matched.</div>`;
   if (libTab === "similar") body = L.similar.length ? `<div class="stack relgrid">${pageOf("libsim", L.similar).map(a => `<div class="card rel"><div class="row">
       <div class="cover" style="background-image:url('${esc(a.picture)}');border-radius:50%"></div>
       <div class="grow"><div class="title">${esc(a.name)}</div>
         <div class="meta">Because you have ${a.because.slice(0, 3).map(esc).join(", ")}${a.because.length > 3 ? ` and ${a.because.length - 3} more` : ""}</div>
-        <div class="actions">${a.link ? `<a href="${esc(a.link)}" target="_blank" rel="noopener">Listen on Deezer</a>` : ""}
+        <div class="actions">${a.link ? `<a href="${esc(a.link)}" target="_blank" rel="noopener">${a.link.includes("last.fm") ? "Open on Last.fm" : "Listen on Deezer"}</a>` : ""}
           <button class="small" data-a="${esc(a.name)}" onclick="hideSimilar(this.dataset.a)">Not interested</button></div></div></div></div>`).join("")}</div>${pager("libsim", L.similar.length)}`
     : `<div class="empty">${p.last_run ? "No suggestions yet." : "Not checked yet."}</div>`;
   setView(my, `${musicChips(st)}<div class="small-t" style="margin:0 0 10px">${state}</div>
@@ -667,7 +676,7 @@ async function pickCover(key, label) {
   try { r = await api(`/api/music/cover-options?key=${encodeURIComponent(key)}`); } catch (e) { $("#cvBody").textContent = e.message; return; }
   $("#cvBody").innerHTML = r.covers.length ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px">${r.covers.map((c, i) => `<button data-i="${i}" style="padding:0;background:none;text-align:left">
       <img alt="" src="${esc(c.small)}" style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px"><div class="meta">${esc(c.source || "")}${c.tracks ? " · " + c.tracks + " tracks" : ""}</div></button>`).join("")}</div>`
-    : `<div class="hint">No cover found for this album on Cover Art Archive, Apple Music or Deezer.</div>`;
+    : `<div class="hint">No cover found for this album on Cover Art Archive, Apple Music, TheAudioDB, Discogs or Deezer.</div>`;
   $("#cvBody").querySelectorAll("button[data-i]").forEach(b => b.onclick = async () => {
     const c = r.covers[+b.dataset.i];
     b.disabled = true;
@@ -1081,7 +1090,11 @@ async function renderSettings() {
         <button class="small" type="button" style="margin-top:6px" onclick="openPicker('dlFolders')">Browse…</button>
         <div class="hint">Anything with music that lands here is moved into the right artist folder.</div></div>
       <div class="field"><label class="l">Where to look for new releases</label>
-        ${[["musicbrainz","MusicBrainz"],["deezer","Deezer"],["itunes","iTunes / Apple Music"]].map(([k,n]) => `<label class="check"><input type="checkbox" class="msrc" value="${k}" ${m.sources.includes(k) ? "checked" : ""}>${n}</label>`).join("")}
+        ${[["musicbrainz","MusicBrainz"],["deezer","Deezer"],["itunes","iTunes / Apple Music"],["discogs","Discogs (needs the free token below)"],["audiodb","TheAudioDB"]].map(([k,n]) => `<label class="check"><input type="checkbox" class="msrc" value="${k}" ${m.sources.includes(k) ? "checked" : ""}>${n}</label>`).join("")}
+        <div class="field" style="margin-top:8px"><label class="l">Discogs token</label><input type="text" id="mDiscogs" autocomplete="off" style="-webkit-text-security:disc" value="${esc(m.discogs_token || "")}" placeholder="Empty = Discogs is left out">
+          <div class="hint">Free: log in at discogs.com, open Settings → Developers and press "Generate new token". Discogs is strong on older and regional music.</div></div>
+        <div class="field"><label class="l">Last.fm API key</label><input type="text" id="mLastfm" autocomplete="off" style="-webkit-text-security:disc" value="${esc(m.lastfm_key || "")}" placeholder="Empty = not used">
+          <div class="hint">Free from last.fm/api/account/create. Gives better "Artists like yours".</div></div>
         <div class="hint">All three are free and need no login. A release found on any of them is listed once.</div></div>
       <div class="field"><label class="l">Show new releases from the last (days)</label><input type="text" id="lookback" value="${esc(m.lookback_days)}" inputmode="numeric"></div>
       <label class="check"><input type="checkbox" id="catGaps" ${m.catalog_gaps ? "checked" : ""}>Also list older albums I don't have yet (under Missing albums)</label>
@@ -1217,7 +1230,7 @@ async function saveSettings(ev) {
   const mode = k => document.querySelector(`input[name=${k}Mode]:checked`).value;
   const body = {
     music: { mode: mode("music"), custom: val("musicFolders").value, download_folders: val("dlFolders").value,
-             exclude: [...document.querySelectorAll(".exc-music:not(:checked)")].map(x => x.value), shown: [...document.querySelectorAll(".exc-music")].map(x => x.value), lookback_days: val("lookback").value, catalog_gaps: val("catGaps").checked, sources: [...document.querySelectorAll(".msrc:checked")].map(x => x.value), release_types: [...document.querySelectorAll(".rtype:checked")].map(x => x.value) },
+             exclude: [...document.querySelectorAll(".exc-music:not(:checked)")].map(x => x.value), shown: [...document.querySelectorAll(".exc-music")].map(x => x.value), lookback_days: val("lookback").value, catalog_gaps: val("catGaps").checked, sources: [...document.querySelectorAll(".msrc:checked")].map(x => x.value), ...(val("mDiscogs") ? { discogs_token: val("mDiscogs").value, lastfm_key: val("mLastfm").value } : {}), release_types: [...document.querySelectorAll(".rtype:checked")].map(x => x.value) },
     movies: { mode: mode("movies"), custom: val("moviesFolders").value, exclude: [...document.querySelectorAll(".exc-movies:not(:checked)")].map(x => x.value), shown: [...document.querySelectorAll(".exc-movies")].map(x => x.value) },
     subtitles: { enabled: val("sEnabled").checked, languages: val("sLang").value, ...(val("sDrop") ? { drop_folder: val("sDrop").value } : {}), ...(val("sDeepl") ? { deepl_key: val("sDeepl").value } : {}) },
     qbittorrent: { engine: val("qEnabled").checked ? "qbittorrent" : "builtin", enabled: val("qEnabled").checked, url: val("qUrl").value, username: val("qUser").value, password: val("qPass").value, save_path: val("qSave").value, movie_path: val("qMovie").value, upload_limit_kb: val("qUp").value },

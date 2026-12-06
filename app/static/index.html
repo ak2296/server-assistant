@@ -966,7 +966,7 @@ async function renderSubs() {
   setSub(my, movieTab === "movies"
     ? `${nMovies} · ` + (mv.series_running ? "checking series…" : `${mv.series_checked ? `series checked ${esc(mv.series_checked)}${mv.series_next ? ", next " + esc(mv.series_next) : ""} · ` : ""}<a href="#" onclick="event.preventDefault();api('/api/films/series/check',{method:'POST'}).then(()=>{toast('Checking film series…');setTimeout(render,2000)})">Check now</a>`)
     : !s.enabled ? `${nMovies} · <span class="warn">Subtitles are off. Turn them on in Settings.</span>`
-    : `${nMovies} · ` + (s.running ? "Searching for subtitles…" : (s.last_run ? `subtitles checked ${esc(s.last_run)}${s.next ? ", next " + esc(s.next) : ""} · ${s.last_count || 0} downloaded · ` : "") + `<a href="#" onclick="event.preventDefault();api('/api/check-subtitles',{method:'POST'}).then(()=>toast('Looking for missing subtitles…'))">Check now</a>`));
+    : `${nMovies} · ` + (s.running ? "Searching for subtitles…" : (s.last_run ? `subtitles checked ${esc(s.last_run)}${s.next ? ", next " + esc(s.next) : ""} · ${s.last_count || 0} downloaded${s.from_folder ? ` · ${s.from_folder} added from your subtitle folder` : ""} · ` : "") + `<a href="#" onclick="event.preventDefault();api('/api/check-subtitles',{method:'POST'}).then(()=>toast('Looking for missing subtitles…'))">Check now</a>`));
   const label = {downloaded:"✓ Downloaded", not_found:"– None found yet", error:"✗ Error"};
   const done = rows.filter(r => r.status === "downloaded"), notFound = rows.filter(r => r.status !== "downloaded");   // errors count as not found yet
   const actRows = actTab === "done" ? done : notFound;

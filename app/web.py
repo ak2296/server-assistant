@@ -726,11 +726,18 @@ def status():
         "ambiguous_artists": [r["folder"] for r in state.db.query("SELECT folder FROM artists WHERE mbid='' AND mb_name='AMBIGUOUS'")],
         "release_counts": counts,
         "release_check": state.release_progress,
-        "subtitles": {**state.subs_progress, "enabled": bool(state.cfg["subtitles"].get("enabled") and any(x.get("enabled", True) for x in state.sources)),
+        "subtitles": {**state.subs_progress, "from_folder": _inbox_count(), "enabled": bool(state.cfg["subtitles"].get("enabled") and any(x.get("enabled", True) for x in state.sources)),
                       "sources": [x.get("name") for x in state.sources if x.get("enabled", True)]},
         "download_folders": state.cfg["music"]["download_folders"],
         "movies": _movies_info(),
     }
+
+
+def _inbox_count() -> int:
+    """Subtitles placed from the subtitle inbox folder since the last subtitle check."""
+    since = (state.subs_progress.get("last_run") or "").replace(" ", "T")
+    return state.db.query("SELECT COUNT(*) n FROM subtitle_log WHERE status='downloaded' AND message LIKE 'from the subtitle inbox%' AND at >= ?",
+                          (since,))[0]["n"]
 
 
 def _movies_info() -> dict:

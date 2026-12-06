@@ -230,6 +230,7 @@ class SubDrop:
             raise ValueError(f"{video.name} already has a {LANG_NAMES.get(lang, lang)} subtitle; it was not replaced.")
         data, note = self.fits(src.read_bytes(), ext, int(rows[0]["duration"] or 0), strict)
         dest.write_bytes(to_utf8(data, ext))
+        self.db.log_subtitle(video, lang, "downloaded", "from the subtitle inbox" + (f", {note}" if note else ""))
         langs = [x for x in (rows[0]["langs"] or "").split(",") if x] + [lang]
         self.db.execute("UPDATE movie_subs SET langs=? WHERE rating_key=?", (",".join(sorted(set(langs))), key))
         try:

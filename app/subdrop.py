@@ -165,13 +165,19 @@ class SubDrop:
         if not title:
             return []
         out = []
+        flat = title.replace(" ", "")
         for mv in movies if movies is not None else self.movies():
-            t1 = norm(mv["title"] or "")
-            t2, y2 = parse_name(Path(mv["path"]).name)
-            score = max(difflib.SequenceMatcher(None, title, t1).ratio(), difflib.SequenceMatcher(None, title, t2).ratio())
-            my = str(mv.get("year") or y2 or "")
+            path = Path(mv["path"])
+            t2, y2 = parse_name(path.name)            # the movie's file name
+            t3, y3 = parse_name(path.parent.name)     # and its folder ("3-Iron (2004)" while the file is "Bin-jip.mkv")
+            score = 0.0
+            for t in {norm(mv["title"] or ""), t2, t3} - {""}:
+                score = max(score, difflib.SequenceMatcher(None, title, t).ratio(),
+                            difflib.SequenceMatcher(None, flat, t.replace(" ", "")).ratio())   # "3iron" = "3 iron"
+            my = str(mv.get("year") or y2 or y3 or "")
             if year and my:
-                score = score + 0.1 if year == my else score * 0.6
+                gap = abs(int(year) - int(my)) if year.isdigit() and my.isdigit() else 99
+                score = score + 0.1 if gap == 0 else score - 0.05 if gap == 1 else score * 0.6   # a year off: festival vs release
             out.append({"key": mv["rating_key"], "title": mv["title"], "year": my, "score": round(min(score, 1.0), 3)})
         out.sort(key=lambda x: -x["score"])
         return out[:n]

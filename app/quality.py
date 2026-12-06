@@ -18,13 +18,14 @@ LOW_KBPS = 192
 PAGE = 2000
 
 
-PART = re.compile(r"(?:^|[\s._\-\[(])(?:cd|disc|disk|dvd|part|pt|section|sec|reel|del|teil|parte|partie)\s*[\s._\-]?\s*"
-                  r"(?:\d{1,2}|[a-d]|i{1,3}|iv|one|two|three)(?=$|[\s._\-\])])", re.I)
+PART = re.compile(r"(?:^|[\s._\-\[(])(?:cd|disc|disk|dvd|part|pt|section|sec|reel|episode|episodio|ep|e|del|teil|parte|partie|volume|vol|chapter|ch)\s*[\s._\-]?\s*"
+                  r"(?:\d{1,3}|[a-d]|i{1,3}|iv|one|two|three)(?=$|[\s._\-\])])", re.I)
 TAIL = re.compile(r"[\s._\-]+(?:\d|[a-d])$", re.I)       # "Movie 1", "Movie-2", "Movie.a"
 
 
 def _base(path: str) -> tuple[str, str]:
-    """(folder, file name without its part marker): "Heimat cd1.avi" and "Heimat cd2.avi" give the same."""
+    """(folder, file name without its part marker): "Heimat cd1.avi" and "Heimat cd2.avi" give the same (also ep1/ep2,
+    episode 1/episode 2, vol 1/vol 2...)."""
     p = Path(path.replace("\\", "/"))
     stem = PART.sub(" ", p.stem)
     stem = re.sub(r"\b\d\s*(?:&|and|\+)\s*\d\b", " ", stem)   # "1&2"
@@ -33,7 +34,7 @@ def _base(path: str) -> tuple[str, str]:
 
 
 def parts_of_one(copies: list[dict]) -> bool:
-    """Several files that are the parts of one film (cd1/cd2, part 1/part 2, section 1&2...), not the same film twice:
+    """Several files that are the parts of one film (cd1/cd2, part 1/part 2, section 1&2, ep1/ep2...), not the same film twice:
     all in one folder, with names that only differ by the part marker."""
     files = [c.get("file") or "" for c in copies]
     stems = [Path(f.replace("\\", "/")).stem.lower() for f in files]

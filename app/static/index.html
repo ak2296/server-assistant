@@ -796,7 +796,8 @@ function dropCard(d) {
   const langOpt = l => ["fa", "en"].concat(l && !["fa", "en"].includes(l) ? [l] : []).map(x => `<option value="${x}" ${x === l ? "selected" : ""}>${LN[x] || x}</option>`).join("");
   const movieList = d.movies.length ? `<datalist id="dropMovies">${d.movies.map(m => `<option value="${esc(m.title)}${m.year ? " (" + m.year + ")" : ""}">`).join("")}</datalist>` : "";
   window._dropMovies = d.movies;
-  const waiting = d.waiting.map((w, i) => `<div class="card" style="padding:10px;margin-top:8px">
+  const allW = window._dropAll || d.waiting.length <= 5;
+  const waiting = d.waiting.slice(0, allW ? d.waiting.length : 5).map((w, i) => `<div class="card" style="padding:10px;margin-top:8px;background:var(--bg)">
       <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(w.file)}">${esc(w.file)}</div>
       ${w.origin ? `<div class="meta" style="overflow-wrap:anywhere">From: ${esc(w.origin)}</div>` : ""}
       <div class="meta">${LN[w.lang] || w.lang}${w.lang_sure ? " (read from the subtitle text)" : " (guessed; check it)"} · <a href="#" onclick="event.preventDefault();$('#dropL${i}').hidden=false;this.hidden=true">change</a></div>
@@ -809,11 +810,13 @@ function dropCard(d) {
         <button class="small" type="button" onclick="dropDiscard('${esc(w.file).replace(/'/g, "\\'")}')">Remove</button>
       </div></div>`).join("");
   const recent = d.recent.slice(0, 6).map(r => `<div class="meta" style="margin-top:4px"><span class="${r.ok ? "ok" : "fail"}">${r.ok ? "✓" : "✗"}</span> ${esc(r.file)}${r.movie ? " → " + esc(r.movie) : ""} · ${esc(r.message)}</div>`).join("");
-  return `<div id="dropBox"><h2>Subtitle inbox</h2><div class="card">
+  const more = allW ? "" : `<div class="actions" style="margin-top:8px"><button class="small" type="button" onclick="window._dropAll=true;render()">Show all ${d.waiting.length}</button></div>`;
+  const meta = d.waiting.length ? `<span class="warn">${d.waiting.length} waiting for you</span>` : "Nothing waiting";
+  return `<div id="dropBox">` + fold("subs-inbox", `<span style="white-space:nowrap">Subtitle inbox</span>`, `
       <div class="hint" style="margin:0 0 8px">Drop subtitle files with any name into <b>${esc(d.folder)}</b> on the server, or add them here: single files, whole folders or .zip / .rar files, read where they are. The app reads each subtitle's language, finds the movie, saves every file that fits it (a second translation becomes Movie.2.fa.srt; exact copies are skipped) next to the movie under the name Plex expects. Formats Plex can't read (.txt, MicroDVD, MPL2, TMPlayer) are turned into .srt; picture subtitles (.idx + .sub) are kept as a pair.</div>
       <div class="actions" style="margin:0"><button class="small primary" type="button" onclick="dropUpload()">Add subtitle files</button></div>
-      ${waiting ? `<div class="hint" style="margin-top:10px"><b>Pick the movie</b> for these:</div>${waiting}` : ""}${movieList}
-      ${recent}</div></div>`;
+      ${waiting ? `<div class="hint" style="margin-top:10px"><b>Pick the movie</b> for these:</div>${waiting}${more}` : ""}${movieList}
+      ${recent}`, meta) + `</div>`;
 }
 function dropUpload() {
   const i = document.createElement("input"); i.type = "file"; i.multiple = true; i.accept = ".srt,.ass,.ssa,.vtt,.sub,.idx,.txt,.zip,.rar,.7z";
@@ -990,9 +993,9 @@ async function renderSubs() {
   const s = st.subtitles;
   movieBusy = !!(s.running || (gaps && gaps.progress && gaps.progress.running) || (st.movies && st.movies.series_running));
   const dropBox = drop ? dropCard(drop) : "";
-  const gapBox = gaps && gaps.total ? `<h2>Missing in Plex <span class="muted" style="font-weight:400">${gaps.missing.length} of ${gaps.total} movies</span></h2>
-    <div class="card"><div class="actions" style="margin:0 0 6px"><button class="small" onclick="api('/api/library/scan-subtitles',{method:'POST'}).then(()=>{toast('Scanning Plex…');setTimeout(render,2500)})">${gaps.progress.running ? "Scanning " + gaps.progress.done + "/" + gaps.progress.total : "Rescan"}</button></div>
-      ${gaps.missing.length ? pageOf("gaps", gaps.missing).map(g => `<div style="display:grid;grid-template-columns:minmax(0,1fr) 7.5em auto;gap:10px;align-items:center;padding:4px 0;color:var(--muted)"><span style="color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(g.title)}">${esc(g.title)}${g.year ? " (" + g.year + ")" : ""}</span><span style="white-space:nowrap;text-align:center">needs ${esc(g.missing.join(", "))}</span><button class="small" onclick="pickSub('${esc(g.key)}','${esc(g.missing[0])}')">Add file</button></div>`).join("") + pager("gaps", gaps.missing.length) : `<div class="ok">Every movie has the languages you want.</div>`}</div>` : "";
+  const gapBox = gaps && gaps.total ? fold("subs-missing", `<span style="white-space:nowrap">Missing in Plex</span>`, `<div class="actions" style="margin:0 0 6px"><button class="small" onclick="api('/api/library/scan-subtitles',{method:'POST'}).then(()=>{toast('Scanning Plex…');setTimeout(render,2500)})">${gaps.progress.running ? "Scanning " + gaps.progress.done + "/" + gaps.progress.total : "Rescan"}</button></div>
+      ${gaps.missing.length ? pageOf("gaps", gaps.missing).map(g => `<div style="display:grid;grid-template-columns:minmax(0,1fr) 7.5em auto;gap:10px;align-items:center;padding:4px 0;color:var(--muted)"><span style="color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(g.title)}">${esc(g.title)}${g.year ? " (" + g.year + ")" : ""}</span><span style="white-space:nowrap;text-align:center">needs ${esc(g.missing.join(", "))}</span><button class="small" onclick="pickSub('${esc(g.key)}','${esc(g.missing[0])}')">Add file</button></div>`).join("") + pager("gaps", gaps.missing.length) : `<div class="ok">Every movie has the languages you want.</div>`}`,
+    gaps.missing.length ? `${gaps.missing.length} of ${gaps.total} need subtitles` : `<span class="ok">All ${gaps.total} movies have them</span>`) : "";
   const mv = st.movies || {count: 0};
   const nMovies = `${mv.count} movies in Plex`;
   setSub(my, movieTab === "movies"
@@ -1010,11 +1013,12 @@ async function renderSubs() {
   const ae = document.activeElement;  // don't redraw while typing or picking (the page refreshes every few seconds)
   if (ae && $("#view").contains(ae) && ["INPUT", "SELECT", "TEXTAREA"].includes(ae.tagName) && ae.id !== "dirSearch") return;
   const caret = ae && ae.id === "dirSearch" ? ae.selectionStart : null;
-  swap($("#view"), movieTab === "movies" ? tabs + (films || `<div class="empty">No movies found in Plex yet.</div>`) : `${tabs}${dropBox}${gapBox}<h2>Subtitle activity</h2><div class="chips">${[["done", "Downloaded", done.length], ["notfound", "Not found yet", notFound.length]].map(([k, l, n]) => `<button class="chip ${actTab === k ? "on" : ""}" onclick="actTab='${k}';pages.act=0;savePrefs();render()">${l} ${n}</button>`).join("")}</div>
-    <div class="stack">${actRows.length ? pageOf("act", actRows).map(r => `<div class="card log">
+  swap($("#view"), movieTab === "movies" ? tabs + (films || `<div class="empty">No movies found in Plex yet.</div>`) : `${tabs}${dropBox}${gapBox}` + fold("subs-activity", `<span style="white-space:nowrap">Subtitle activity</span>`, `<div class="chips">${[["done", "Downloaded", done.length], ["notfound", "Not found yet", notFound.length]].map(([k, l, n]) => `<button class="chip ${actTab === k ? "on" : ""}" onclick="actTab='${k}';pages.act=0;savePrefs();render()">${l} ${n}</button>`).join("")}</div>
+    <div class="stack">${actRows.length ? pageOf("act", actRows).map(r => `<div class="card log" style="background:var(--bg)">
       <div class="${r.status === "downloaded" ? "ok" : r.status === "error" ? "fail" : ""}">${label[r.status] || esc(r.status)} · ${esc(r.language)}</div>
       <div class="path">${esc(r.video.split(/[\\/]/).pop())}</div><div class="meta">${esc(r.at.replace("T", " "))} ${esc(r.message)}</div></div>`).join("")
-    : `<div class="empty">${actTab === "done" ? "No subtitles downloaded yet." : "Nothing waiting: every search found a subtitle."}</div>`}</div>${pager("act", actRows.length)}`);
+    : `<div class="empty">${actTab === "done" ? "No subtitles downloaded yet." : "Nothing waiting: every search found a subtitle."}</div>`}</div>${pager("act", actRows.length)}`,
+    `${done.length} downloaded · ${notFound.length} not found yet`));
   if (caret !== null && val("dirSearch")) { val("dirSearch").focus(); val("dirSearch").setSelectionRange(caret, caret); }
   loadFilmInfo();
 }

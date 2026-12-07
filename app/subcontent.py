@@ -85,7 +85,8 @@ class ContentMatch:
     # ---------------------------------------------------------------- the character names, slowly
     def fill(self, n: int = FILL_PER_PASS) -> int:
         """Ask Plex for the character names of a few films that aren't known yet (or not for a long time)."""
-        if not getattr(self.plex, "configured", lambda: False)():
+        ok = getattr(self.plex, "configured", False)
+        if not (ok() if callable(ok) else ok):
             return 0
         keys = [r["rating_key"] for r in self.db.query("SELECT rating_key FROM movie_subs WHERE path IS NOT NULL AND path<>''")]
         old = time.time() - REFRESH_DAYS * 86400

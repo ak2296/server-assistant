@@ -779,7 +779,7 @@ async function cancelDl(hash) { await api(`/api/downloads/${hash}`, {method:"DEL
 
 /* ---------------- SUBTITLES ---------------- */
 function pickSub(key, lang) {  // attach a subtitle file whose name doesn't match the movie
-  const i = document.createElement("input"); i.type = "file"; i.accept = ".srt,.ass,.ssa,.vtt,.sub";
+  const i = document.createElement("input"); i.type = "file"; i.accept = ".srt,.ass,.ssa,.vtt,.sub,.txt";
   i.onchange = async () => {
     if (!i.files[0]) return;
     const f = new FormData(); f.append("key", key); f.append("lang", lang); f.append("file", i.files[0]);
@@ -796,23 +796,25 @@ function dropCard(d) {
   window._dropMovies = d.movies;
   const waiting = d.waiting.map((w, i) => `<div class="card" style="padding:10px;margin-top:8px">
       <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(w.file)}">${esc(w.file)}</div>
+      ${w.origin ? `<div class="meta" style="overflow-wrap:anywhere">From: ${esc(w.origin)}</div>` : ""}
+      <div class="meta">${LN[w.lang] || w.lang}${w.lang_sure ? " (read from the subtitle text)" : " (guessed; check it)"} · <a href="#" onclick="event.preventDefault();$('#dropL${i}').hidden=false;this.hidden=true">change</a></div>
       ${w.why ? `<div class="meta" style="margin-top:2px">${esc(w.why)}</div>` : ""}
       <div class="meta fail" id="dropW${i}" hidden></div>
       <div class="actions" style="margin-top:6px;flex-wrap:wrap">
-        <input type="text" id="dropM${i}" list="dropMovies" placeholder="Which movie?" value="${w.suggest[0] && w.suggest[0].score > 0.5 ? esc(w.suggest[0].title + (w.suggest[0].year ? " (" + w.suggest[0].year + ")" : "")) : ""}" style="flex:1;min-width:160px">
-        <select id="dropL${i}">${langOpt(w.lang)}</select>
+        <input type="text" id="dropM${i}" list="dropMovies" placeholder="Which movie?" title="Only movies that still miss a subtitle are offered" value="${w.suggest[0] && w.suggest[0].score > 0.5 ? esc(w.suggest[0].title + (w.suggest[0].year ? " (" + w.suggest[0].year + ")" : "")) : ""}" style="flex:1;min-width:160px">
+        <select id="dropL${i}" ${w.lang_sure ? "hidden" : ""} aria-label="Language">${langOpt(w.lang)}</select>
         <button class="small primary" type="button" id="dropS${i}" onclick="dropAssign(${i}, '${esc(w.file).replace(/'/g, "\\'")}')">Save</button>
         <button class="small" type="button" onclick="dropDiscard('${esc(w.file).replace(/'/g, "\\'")}')">Remove</button>
       </div></div>`).join("");
   const recent = d.recent.slice(0, 6).map(r => `<div class="meta" style="margin-top:4px"><span class="${r.ok ? "ok" : "fail"}">${r.ok ? "✓" : "✗"}</span> ${esc(r.file)}${r.movie ? " → " + esc(r.movie) : ""} · ${esc(r.message)}</div>`).join("");
   return `<div id="dropBox"><h2>Subtitle inbox</h2><div class="card">
-      <div class="hint" style="margin:0 0 8px">Drop subtitle files with any name into <b>${esc(d.folder)}</b> on the server, or add them here. The app finds the movie, renames the file and puts it next to the movie.</div>
+      <div class="hint" style="margin:0 0 8px">Drop subtitle files with any name into <b>${esc(d.folder)}</b> on the server, or add them here: single files, whole folders or .zip / .rar files, read where they are. The app reads each subtitle's language, finds the movie, picks the file that fits it best and saves it next to the movie under the name Plex expects. Formats Plex can't read (.txt, MicroDVD, MPL2, TMPlayer) are turned into .srt; picture subtitles (.idx + .sub) are kept as a pair.</div>
       <div class="actions" style="margin:0"><button class="small primary" type="button" onclick="dropUpload()">Add subtitle files</button></div>
       ${waiting ? `<div class="hint" style="margin-top:10px"><b>Pick the movie</b> for these:</div>${waiting}` : ""}${movieList}
       ${recent}</div></div>`;
 }
 function dropUpload() {
-  const i = document.createElement("input"); i.type = "file"; i.multiple = true; i.accept = ".srt,.ass,.ssa,.vtt,.sub,.zip,.rar,.7z";
+  const i = document.createElement("input"); i.type = "file"; i.multiple = true; i.accept = ".srt,.ass,.ssa,.vtt,.sub,.idx,.txt,.zip,.rar,.7z";
   i.onchange = async () => {
     if (!i.files.length) return;
     const f = new FormData(); for (const x of i.files) f.append("files", x);

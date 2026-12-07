@@ -20,9 +20,9 @@ from . import sevenzip
 
 log = logging.getLogger("subdrop")
 
-SUB_EXT = {".srt", ".ass", ".ssa", ".vtt", ".sub"}
+SUB_EXT = {".srt", ".ass", ".ssa", ".vtt", ".smi", ".sub", ".txt", ".idx"}   # .txt only counts when it holds subtitles
 ARCHIVE_EXT = {".zip", ".rar", ".7z"}
-TEXT_EXT = {".srt", ".ass", ".ssa", ".vtt"}
+TEXT_EXT = {".srt", ".ass", ".ssa", ".vtt", ".smi"}
 DONE, UNMATCHED = "Done", "Not matched"
 LANG_NAMES = {"fa": "Persian", "en": "English", "ar": "Arabic", "sv": "Swedish", "de": "German", "fr": "French", "es": "Spanish"}
 SETTLE_SECONDS = 15          # a file still being copied is left alone this long
@@ -132,6 +132,128 @@ def to_utf8(data: bytes, ext: str) -> bytes:
     return decode(data).encode("utf-8")
 
 
+MICRODVD = re.compile(r"^\{(\d+)\}\{(\d*)\}(.*)$")
+SRT_TIME = re.compile(r"\d{1,2}:\d{2}:\d{2}[,.]\d{1,3}\s*-->\s*\d{1,2}:\d{2}:\d{2}[,.]\d{1,3}")
+IDX_TIME = re.compile(r"timestamp:\s*(\d+):(\d{2}):(\d{2}):(\d{3})")
+IDX_LANG = re.compile(r"^id:\s*([a-z]{2,3})\b", re.M)
+FPS_CHOICES = (23.976, 24.0, 25.0, 29.97)
+
+
+def _srt_time(ms: int) -> str:
+    return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+
+def microdvd_to_srt(text: str, duration_ms: int = 0) -> tuple[str, float]:
+    """MicroDVD ("{1025}{1100}Hello|there", counted in video frames) to SRT. The frame rate is taken from the file
+    when it says so ({1}{1}23.976), otherwise the one that makes it end closest to the movie's length."""
+    rows = []
+    fps = 0.0
+    for line in text.splitlines():
+        m = MICRODVD.match(line.strip())
+        if not m:
+            continue
+        a, b, t = int(m.group(1)), int(m.group(2) or 0), m.group(3)
+        if a in (0, 1) and b in (0, 1) and re.fullmatch(r"\d{2}(\.\d+)?", t.strip()):
+            fps = float(t.strip())
+            continue
+        rows.append((a, b or a + 50, re.sub(r"\{[^}]*\}", "", t).replace("|", "\n").strip()))
+    if not rows:
+        return "", 0.0
+    if not fps:
+        last = max(b for _, b, _ in rows)
+        fps = min(FPS_CHOICES, key=lambda f: abs(last / f * 1000 - duration_ms)) if duration_ms > 600000 else 23.976
+    out = [f"{i}\n{_srt_time(int(a / fps * 1000))} --> {_srt_time(int(b / fps * 1000))}\n{t}\n" for i, (a, b, t) in enumerate(rows, 1)]
+    return "\n".join(out), fps
+
+
+MPL2 = re.compile(r"^\[(\d+)\]\[(\d*)\](.*)$")
+TMPLAYER = re.compile(r"^(\d{1,2}):(\d{2}):(\d{2})[:=](.*)$")
+
+
+def mpl2_to_srt(text: str) -> str:
+    """MPL2 ("[123][145]Hello|there", in tenths of a second) to SRT."""
+    rows = []
+    for line in text.splitlines():
+        m = MPL2.match(line.strip())
+        if m:
+            a = int(m.group(1)) * 100
+            b = int(m.group(2)) * 100 if m.group(2) else a + 3000
+            rows.append((a, b, m.group(3).lstrip("/").replace("|", "\n").strip()))
+    return "\n".join(f"{i}\n{_srt_time(a)} --> {_srt_time(b)}\n{t}\n" for i, (a, b, t) in enumerate(rows, 1))
+
+
+def tmplayer_to_srt(text: str) -> str:
+    """TMPlayer ("00:01:02:Hello|there": only a start time; each line lasts until the next, at most 5 s) to SRT."""
+    rows = []
+    for line in text.splitlines():
+        m = TMPLAYER.match(line.strip())
+        if m and m.group(4).strip():
+            rows.append((((int(m.group(1)) * 60 + int(m.group(2))) * 60 + int(m.group(3))) * 1000, m.group(4).replace("|", "\n").strip()))
+    out = []
+    for i, (a, t) in enumerate(rows):
+        nxt = rows[i + 1][0] if i + 1 < len(rows) else a + 4000
+        out.append(f"{i + 1}\n{_srt_time(a)} --> {_srt_time(max(a + 500, min(nxt - 100, a + 5000)))}\n{t}\n")
+    return "\n".join(out)
+
+
+def read_sub(f: Path, duration_ms: int = 0) -> dict | None:
+    """What a file really is, ready to save next to a movie:
+    {"ext": the type to save as, "data": bytes, "text": its text (None for picture subtitles), "end": last line in ms,
+     "lang": a language the file itself names (VobSub .idx), "pair": the .sub that goes with an .idx, "note": ...}
+    Plex reads .srt, .ass/.ssa, .vtt, .smi and .idx+.sub. Anything else is converted to .srt: a .txt holding SRT,
+    MicroDVD, MPL2 or TMPlayer subtitles, and a text .sub (MicroDVD). A picture .sub goes with its .idx (both are
+    saved). None when it isn't a subtitle at all (a readme .txt, a picture .sub without its .idx)."""
+    from .subcheck import last_time_ms
+    ext = f.suffix.lower()
+    data = f.read_bytes()
+    if ext == ".idx":
+        text = decode(data)
+        pair = f.with_suffix(".sub")
+        if not pair.exists():
+            pair = next((x for x in f.parent.iterdir() if x.stem == f.stem and x.suffix.lower() == ".sub"), None)
+        if not pair:
+            return None
+        times = IDX_TIME.findall(text)
+        end = max(((int(h) * 60 + int(m)) * 60 + int(sec)) * 1000 + int(ms) for h, m, sec, ms in times) if times else 0
+        langs = IDX_LANG.findall(text)
+        return {"ext": ".idx", "data": data, "text": None, "end": end, "lang": langs[0] if langs else "", "pair": pair, "note": ""}
+    if ext == ".sub" and any(x.stem == f.stem and x.suffix.lower() == ".idx" for x in f.parent.iterdir()):
+        return None                          # the picture half of an .idx pair: handled with its .idx
+    text = decode(data)
+    if ext in (".txt", ".sub"):
+        if SRT_TIME.search(text):
+            return {"ext": ".srt", "data": text.encode("utf-8"), "text": text, "end": last_time_ms(text), "lang": "", "pair": None,
+                    "note": f"was a {ext} file"}
+        srt, fps = microdvd_to_srt(text, duration_ms)
+        note = f"converted from MicroDVD at {fps:g} fps"
+        lines = [l.strip() for l in text.splitlines() if l.strip()][:80]
+        if not srt and sum(1 for l in lines if MPL2.match(l)) > len(lines) / 2:
+            srt, note = mpl2_to_srt(text), "converted from MPL2"
+        if not srt and sum(1 for l in lines if TMPLAYER.match(l)) > len(lines) / 2:
+            srt, note = tmplayer_to_srt(text), "converted from TMPlayer"
+        if srt:      # Plex can't read these formats: saved as .srt, which it can
+            return {"ext": ".srt", "data": srt.encode("utf-8"), "text": srt, "end": last_time_ms(srt), "lang": "", "pair": None, "note": note}
+        return None
+    return {"ext": ext, "data": data, "text": text, "end": last_time_ms(text), "lang": "", "pair": None, "note": ""}
+
+
+def sub_lang(f: Path, info: dict | None = None) -> tuple[str, bool]:
+    """(language, read from the content?) for any subtitle file, picture ones included (their .idx names it)."""
+    try:
+        info = info or read_sub(f)
+    except OSError:
+        info = None
+    if info and info.get("text"):
+        g = guess_lang(info["text"])
+        if g:
+            return g, True
+    if info and info.get("lang"):
+        code = info["lang"]
+        code = {"per": "fa", "fas": "fa", "eng": "en", "swe": "sv", "ger": "de", "fre": "fr", "spa": "es", "ara": "ar"}.get(code, code)
+        return code, True
+    return lang_from_name(f.name) or "en", False
+
+
 class SubDrop:
     def __init__(self, db, plex, data_dir: Path, cfg: dict):
         self.db, self.plex, self.cfg = db, plex, cfg
@@ -141,6 +263,74 @@ class SubDrop:
             self.recent = json.loads(self.log_path.read_text(encoding="utf-8"))
         except Exception:
             self.recent = []
+        # where each file came from: the folder or archive it was in ("After.the.Storm.2016.Subjoo" for "1.srt")
+        self.handled_path = self.data_dir / "subtitle_inbox_handled.json"   # files in a folder already dealt with
+        try:
+            self.handled = set(json.loads(self.handled_path.read_text(encoding="utf-8")))
+        except Exception:
+            self.handled = set()
+        self.origin_path = self.data_dir / "subtitle_inbox_origins.json"
+        try:
+            self.origins = json.loads(self.origin_path.read_text(encoding="utf-8"))
+        except Exception:
+            self.origins = {}
+
+    def _set_origin(self, name: str, origin: str):
+        if origin:
+            self.origins[name] = origin
+        else:
+            self.origins.pop(name, None)
+        if len(self.origins) > 2000:
+            self.origins = dict(list(self.origins.items())[-1000:])
+        try:
+            self.origin_path.write_text(json.dumps(self.origins, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+
+    def origin(self, p: Path) -> str:
+        """The folder or archive name a file came out of. Files taken out by 1.5.44 have no note: their folder is
+        found in Done by the file's content."""
+        o = self.origins.get(p.name)
+        if o is not None:
+            return o
+        done = self.folder() / DONE
+        try:
+            size, data = p.stat().st_size, None
+            for d in done.iterdir() if done.is_dir() else []:
+                if not d.is_dir():
+                    continue
+                for f in d.rglob("*"):
+                    if f.is_file() and f.suffix.lower() in SUB_EXT and f.stat().st_size == size:
+                        data = data if data is not None else p.read_bytes()
+                        if f.read_bytes() == data:
+                            self._set_origin(p.name, d.name)
+                            return d.name
+        except OSError:
+            pass
+        self.origins[p.name] = ""      # looked: nothing (not saved to disk, so a later folder can still be found)
+        return ""
+
+    def _mark(self, label: str):
+        self.handled.add(label)
+        if len(self.handled) > 3000:
+            self.handled = set(list(self.handled)[-1500:])
+        try:
+            self.handled_path.write_text(json.dumps(sorted(self.handled), ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+
+    def wanted_langs(self) -> list[str]:
+        return [l for l in (self.cfg["subtitles"].get("languages") or []) if l]
+
+    def match(self, p: Path, movies: list[dict], n: int = 3) -> list[dict]:
+        """Movies this file most likely belongs to, from its own name and the folder/archive it came in."""
+        best = self.candidates(p.name, movies, n)
+        o = self.origin(p)
+        if o:
+            c2 = self.candidates(o + p.suffix, movies, n)
+            if c2 and (not best or c2[0]["score"] > best[0]["score"]):
+                best = c2
+        return best
 
     # ---------------------------------------------------------------- folders
     def folder(self) -> Path:
@@ -241,12 +431,25 @@ class SubDrop:
         video = Path(rows[0]["path"])
         if not video.parent.is_dir():
             raise ValueError(f"The movie's folder isn't reachable: {video.parent}")
-        ext = src.suffix.lower()
+        dur = int(rows[0]["duration"] or 0)
+        info = read_sub(src, dur)
+        if not info:
+            raise ValueError("This isn't a subtitle file (or it's a picture .sub without its .idx).")
+        ext = info["ext"]
         dest = video.with_name(f"{video.stem}.{lang}{ext}")
         if dest.exists():
             raise ValueError(f"{video.name} already has a {LANG_NAMES.get(lang, lang)} subtitle; it was not replaced.")
-        data, note = self.fits(src.read_bytes(), ext, int(rows[0]["duration"] or 0), strict)
-        dest.write_bytes(to_utf8(data, ext))
+        if ext == ".idx":                        # picture subtitles: the .idx and its .sub go together, can't be retimed
+            if strict and info["end"] and dur > 600000 and (info["end"] > dur * 1.065 or info["end"] < dur * 0.6):
+                from .subcheck import fmt
+                raise ValueError(f"Doesn't fit this movie: its last picture is at {fmt(info['end'])} but the movie is {fmt(dur)} long.")
+            dest.write_bytes(info["data"])
+            dest.with_suffix(".sub").write_bytes(info["pair"].read_bytes())
+            note = "picture subtitle (.idx + .sub)"
+        else:
+            data, note = self.fits(info["data"], ext, dur, strict)
+            note = ", ".join(x for x in (info["note"], note) if x)
+            dest.write_bytes(to_utf8(data, ext))
         self.db.log_subtitle(video, lang, "downloaded", "from the subtitle inbox" + (f", {note}" if note else ""))
         langs = [x for x in (rows[0]["langs"] or "").split(",") if x] + [lang]
         self.db.execute("UPDATE movie_subs SET langs=? WHERE rating_key=?", (",".join(sorted(set(langs))), key))
@@ -275,133 +478,243 @@ class SubDrop:
         shutil.move(str(src), str(dest))
         return dest
 
-    def _take_subs(self, folder: Path, inbox: Path):
-        for f in folder.rglob("*"):
-            if f.is_file() and f.suffix.lower() in SUB_EXT and 0 < f.stat().st_size <= MAX_BYTES:
-                out = inbox / f.name
-                if out.exists():
-                    out = inbox / f"{out.stem} ({int(time.time())}){out.suffix}"
-                shutil.copyfile(f, out)
-
-    def _open_folders(self, inbox: Path, now: float):
-        """A folder dropped into the inbox (an unpacked download such as "After.the.Storm.2016.Subjoo"): take its
-        subtitles and archives out, then put the folder in Done. A subtitle inside with a name that says nothing
-        ("Subjoo.srt") is renamed after the folder, which usually names the movie."""
-        movies = None
-        for d in inbox.iterdir():
-            if not d.is_dir() or d.name in (DONE, UNMATCHED) or d.name.startswith("."):
-                continue
-            try:
-                inside = [f for f in d.rglob("*") if f.is_file()]
-                if not inside or any(now - f.stat().st_mtime < SETTLE_SECONDS for f in inside):
-                    continue      # empty, or still being copied
-                if movies is None:
-                    movies = self.movies()
-                took = 0
-                for f in inside:
-                    ext = f.suffix.lower()
-                    if ext not in SUB_EXT and ext not in ARCHIVE_EXT:
-                        continue
-                    if ext in SUB_EXT and not (0 < f.stat().st_size <= MAX_BYTES):
-                        continue
-                    name = f.name
-                    if ext in SUB_EXT and not self.confident(self.candidates(f.name, movies)) \
-                            and self.confident(self.candidates(d.name + ext, movies)):
-                        name = d.name + ext
-                    out = inbox / name
-                    if out.exists():
-                        out = inbox / f"{out.stem} ({int(time.time())}){out.suffix}"
-                    shutil.copyfile(f, out)
-                    os.utime(out, (now - SETTLE_SECONDS - 1, now - SETTLE_SECONDS - 1))   # ready to be matched now
-                    took += 1
-                self._move(d, inbox / DONE)
-                if not took:
-                    self._note({"file": d.name, "ok": False, "message": "This folder had no subtitle file in it."})
-            except OSError as e:
-                log.info("Subtitle inbox folder %s: %s", d.name, e)
-
     def _unpack(self, a: Path, inbox: Path):
-        """Subtitles often come zipped or as .rar: take the subtitle files out, then put the archive in Done.
-        .zip is opened directly; .rar and .7z need 7-Zip, which is fetched once the first time one shows up."""
+        """Subtitles often come zipped or as .rar: unpack into a folder named after the archive (so "1.srt" still
+        sits in "After.the.Storm.2016.Subjoo"), then put the archive in Done. The folder is then read like any
+        folder you drop in. .zip is opened directly; .rar and .7z need 7-Zip, fetched the first time one shows up."""
+        dest = inbox / a.stem
+        i = 1
+        while dest.exists():
+            dest = inbox / f"{a.stem} ({i})"
+            i += 1
+        ok = False
         if a.suffix.lower() == ".zip":
             try:
                 with zipfile.ZipFile(a) as zf:
                     for info in zf.infolist():
-                        name = Path(info.filename).name
-                        if Path(name).suffix.lower() in SUB_EXT and 0 < info.file_size <= MAX_BYTES:
-                            out = inbox / name
-                            if out.exists():
-                                out = inbox / f"{out.stem} ({int(time.time())}){out.suffix}"
+                        rel = Path(info.filename)
+                        if rel.suffix.lower() in SUB_EXT and 0 < info.file_size <= MAX_BYTES and ".." not in rel.parts:
+                            out = dest / rel
+                            out.parent.mkdir(parents=True, exist_ok=True)
                             out.write_bytes(zf.read(info))
+                            ok = True
                 self._move(a, inbox / DONE)
+                if not ok:
+                    self._note({"file": a.name, "ok": False, "message": "No subtitle file found inside."})
                 return
             except (zipfile.BadZipFile, OSError) as e:
                 log.info("Couldn't open %s as a zip (%s), trying 7-Zip", a.name, e)
         exe = sevenzip.ensure(self.data_dir)
         if not exe:
             self._move(a, inbox / UNMATCHED)
-            self._note({"file": a.name, "ok": False, "message": "This archive needs 7-Zip, which couldn't be set up. Unpack it yourself and drop the subtitle in."})
+            self._note({"file": a.name, "ok": False, "message": "This archive needs 7-Zip, which couldn't be set up. Unpack it yourself and drop the folder in."})
             return
-        tmp = self.data_dir / "tmp-subtitle-archive"
-        shutil.rmtree(tmp, ignore_errors=True)
-        ok = sevenzip.extract(exe, a, tmp)
-        found = ok and any(f.suffix.lower() in SUB_EXT for f in tmp.rglob("*"))
-        if found:
-            self._take_subs(tmp, inbox)
+        ok = sevenzip.extract(exe, a, dest)
+        if ok and any(f.suffix.lower() in SUB_EXT for f in dest.rglob("*")):
             self._move(a, inbox / DONE)
         else:
+            shutil.rmtree(dest, ignore_errors=True)
             self._move(a, inbox / UNMATCHED)
             self._note({"file": a.name, "ok": False, "message": "No subtitle file found inside (or the archive is damaged or has a password)."})
-        shutil.rmtree(tmp, ignore_errors=True)
+
+    def _subs_in(self, d: Path) -> list[Path]:
+        out = []
+        for f in sorted(d.rglob("*")):
+            if f.is_file() and f.suffix.lower() in SUB_EXT and 0 < f.stat().st_size <= MAX_BYTES:
+                try:
+                    if read_sub(f):              # not a readme .txt, not the picture half of an .idx pair
+                        out.append(f)
+                except OSError:
+                    pass
+        return out
+
+    def _match_in(self, f: Path, top: Path, movies: list[dict], n: int = 3) -> list[dict]:
+        """Movies a subtitle inside a folder belongs to: from its own name, its folder and the folders above it
+        (up to the one you dropped), whichever is surest."""
+        best = self.candidates(f.name, movies, n)
+        d = f.parent
+        while True:
+            c2 = self.candidates(d.name + f.suffix, movies, n)
+            if c2 and (not best or c2[0]["score"] > best[0]["score"]):
+                best = c2
+            if d == top or d.parent == d:
+                break
+            d = d.parent
+        return best
+
+    def _handle(self, groups: dict, rows: dict, label) -> tuple[int, list]:
+        """Each movie + language once: the movie already has it → not needed; otherwise the file that fits the
+        movie best is saved, the others are left. Returns (saved, files that need you)."""
+        from .plexlib import has_lang
+        placed, need = 0, []
+        for (key, lang), items in groups.items():
+            mv = rows.get(key) or {}
+            c = items[0][1]
+            if has_lang([x for x in (mv.get("langs") or "").split(",") if x], lang):
+                for f, _ in items:
+                    self._mark(label(f))
+                    self._note({"file": label(f), "ok": False, "lang": lang, "movie": c["title"],
+                                "message": f"{c['title']} already has a {LANG_NAMES.get(lang, lang)} subtitle; not needed."})
+                continue
+            done_one = False
+            for f, _ in self._rank([f for f, _ in items], int(mv.get("duration") or 0)):
+                if done_one:
+                    self._mark(label(f))
+                    self._note({"file": label(f), "ok": False, "lang": lang, "movie": c["title"],
+                                "message": f"Not used: another file for {c['title']} fits the movie better."})
+                    continue
+                try:
+                    saved = self.place(f, key, lang)
+                    self._mark(label(f))
+                    self._note({"file": label(f), "ok": True, "lang": lang, "movie": c["title"], "year": c["year"],
+                                "message": f"Saved as {saved}" + (f" (the best of {len(items)} files for this movie)" if len(items) > 1 else "")})
+                    placed += 1
+                    done_one = True
+                except ValueError as e:
+                    misfit = str(e).startswith("Doesn't fit")
+                    self._note({"file": label(f), "ok": False, "lang": lang, "movie": c["title"],
+                                "message": str(e) + (" Pick the right movie below, or discard it." if misfit else "")})
+                    if misfit:
+                        need.append(f)
+                except OSError as e:
+                    log.info("Subtitle inbox: %s: %s", f, e)
+        return placed, need
 
     def run(self) -> int:
-        """One look at the inbox. Returns how many subtitles were placed."""
+        """One look at the inbox. Loose files are matched one by one; a folder (an unpacked download) is read where
+        it is: nothing is taken out of it. Once all its subtitles are dealt with the whole folder goes to Done;
+        when some need you to pick the movie, the whole folder goes to "Not matched". Returns how many were saved."""
         inbox = self._ensure()
         if inbox is None:
             return 0
         now = time.time()
-        self._open_folders(inbox, now)
         files = [p for p in inbox.iterdir() if p.is_file() and now - p.stat().st_mtime > SETTLE_SECONDS]
-        archives = [p for p in files if p.suffix.lower() in ARCHIVE_EXT]
-        for z in archives:
+        for z in [p for p in files if p.suffix.lower() in ARCHIVE_EXT]:
             self._unpack(z, inbox)
-        if archives:
-            files = [p for p in inbox.iterdir() if p.is_file() and p.suffix.lower() not in ARCHIVE_EXT]
-        subs = [p for p in files if p.suffix.lower() in SUB_EXT]
-        if not subs:
+        loose = [p for p in inbox.iterdir() if p.is_file() and p.suffix.lower() in SUB_EXT and now - p.stat().st_mtime > SETTLE_SECONDS]
+        folders = []
+        for d in inbox.iterdir():
+            if d.is_dir() and d.name not in (DONE, UNMATCHED) and not d.name.startswith("."):
+                inside = [f for f in d.rglob("*") if f.is_file()]
+                if inside and all(now - f.stat().st_mtime > SETTLE_SECONDS for f in inside):
+                    folders.append(d)
+        um0 = inbox / UNMATCHED
+        old_loose = um0.is_dir() and any(p.is_file() and f"retried:{p.name}" not in self.handled for p in um0.iterdir())
+        if not loose and not folders and not old_loose:
             return 0
         movies = self.movies()
+        rows = {m["rating_key"]: m for m in movies}
         placed = 0
-        for p in subs:
+        # loose files
+        groups: dict[tuple, list] = {}
+        for p in loose:
             try:
                 if p.stat().st_size > MAX_BYTES:
-                    self._move(p, inbox / UNMATCHED)
+                    self._to(p, inbox / UNMATCHED)
                     self._note({"file": p.name, "ok": False, "message": "Too big for a subtitle file."})
                     continue
-                lang = detect_lang(p.name, p.read_bytes())
-                c = self.candidates(p.name, movies)
+                if not read_sub(p):
+                    if p.suffix.lower() == ".sub" and p.with_suffix(".idx").exists():
+                        continue                     # moves together with its .idx
+                    self._to(p, inbox / DONE)        # a readme .txt or a lone picture .sub: not a subtitle
+                    continue
+                lang = sub_lang(p)[0]
+                c = self.match(p, movies)
                 if self.confident(c):
-                    try:
-                        saved = self.place(p, c[0]["key"], lang)
-                        self._move(p, inbox / DONE)
-                        self._note({"file": p.name, "ok": True, "lang": lang, "movie": c[0]["title"], "year": c[0]["year"],
-                                    "message": f"Saved as {saved}"})
-                        placed += 1
-                        continue
-                    except ValueError as e:
-                        misfit = str(e).startswith("Doesn't fit")
-                        self._move(p, inbox / (UNMATCHED if misfit else DONE))   # a misfit waits: maybe it's for another movie
-                        self._note({"file": p.name, "ok": False, "lang": lang, "movie": c[0]["title"],
-                                    "message": str(e) + (" Pick the right movie below, or discard it." if misfit else "")})
-                        continue
-                self._move(p, inbox / UNMATCHED)
+                    groups.setdefault((c[0]["key"], lang), []).append((p, c[0]))
+                    continue
+                self._to(p, inbox / UNMATCHED)
                 self._note({"file": p.name, "ok": False, "lang": lang,
                             "message": "Couldn't tell which movie this is. Pick it below." if movies else
                             "No movie list yet: Plex hasn't been scanned. Pick the movie once it is."})
             except OSError as e:
                 log.info("Subtitle inbox: %s: %s", p.name, e)
+        n, need = self._handle(groups, rows, lambda f: f.name)
+        placed += n
+        for p in [f for items in groups.values() for f, _ in items]:
+            if p.exists():
+                self._to(p, inbox / (UNMATCHED if p in need else DONE))
+        # files that 1.5.44 took out of their folders and that waited for a movie: try once more, now that the
+        # folder they came from is known again (found in Done by their content)
+        um = inbox / UNMATCHED
+        retry: dict[tuple, list] = {}
+        for p in (um.iterdir() if um.is_dir() else []):
+            if p.is_file() and p.suffix.lower() in SUB_EXT and f"retried:{p.name}" not in self.handled:
+                self._mark(f"retried:{p.name}")
+                if not self.origin(p):
+                    continue
+                try:
+                    c = self.match(p, movies)
+                    if self.confident(c):
+                        retry.setdefault((c[0]["key"], sub_lang(p)[0]), []).append((p, c[0]))
+                except OSError:
+                    pass
+        if retry:
+            n, need = self._handle(retry, rows, lambda f: f.name)
+            placed += n
+            for p in [f for items in retry.values() for f, _ in items]:
+                if p.exists() and p not in need:
+                    self._to(p, inbox / DONE)
+        # folders, read in place
+        for d in folders:
+            try:
+                subs = self._subs_in(d)
+                if not subs:
+                    self._move(d, inbox / DONE)
+                    self._note({"file": d.name, "ok": False, "message": "This folder had no subtitle file in it."})
+                    continue
+                label = lambda f, d=d: f"{d.name}/{f.relative_to(d).as_posix()}"
+                groups, lost = {}, []
+                for f in subs:
+                    lang = sub_lang(f)[0]
+                    c = self._match_in(f, d, movies)
+                    if self.confident(c):
+                        groups.setdefault((c[0]["key"], lang), []).append((f, c[0]))
+                    else:
+                        lost.append(f)
+                        self._note({"file": label(f), "ok": False, "lang": lang, "message": "Couldn't tell which movie this is. Pick it below."})
+                n, need = self._handle(groups, rows, label)
+                placed += n
+                self._move(d, inbox / (UNMATCHED if lost or need else DONE))
+            except OSError as e:
+                log.info("Subtitle inbox folder %s: %s", d.name, e)
         self._tidy(inbox / DONE)
         return placed
+
+    def _to(self, p: Path, folder: Path) -> Path:
+        """Move a file and keep its "came from" note under its new name. An .idx takes its .sub along."""
+        o = self.origins.get(p.name, "")
+        pair = p.with_suffix(".sub") if p.suffix.lower() == ".idx" else None
+        dest = self._move(p, folder)
+        if pair and pair.exists():
+            pair_dest = dest.with_suffix(".sub")
+            if not pair_dest.exists():
+                shutil.move(str(pair), str(pair_dest))
+        if o and dest.name != p.name:
+            self._set_origin(dest.name, o)
+        return dest
+
+    def _rank(self, files: list[Path], duration_ms: int) -> list[tuple[Path, str]]:
+        """Several subtitles for the same movie and language (an .srt and an .ass, or versions for other releases):
+        the one whose length fits the movie best first, text formats before picture-based .sub."""
+        scored = []
+        for p in files:
+            gap = 10 ** 9
+            try:
+                info = read_sub(p, duration_ms)
+            except OSError:
+                info = None
+            ext = info["ext"] if info else p.suffix.lower()
+            end = info["end"] if info else 0
+            if end and duration_ms > 600000:
+                gap = abs(duration_ms - end)
+                if end > duration_ms * 1.065 or end < duration_ms * 0.6:
+                    gap += 10 ** 8          # doesn't fit at all: last resort
+            elif end:
+                gap = 0
+            scored.append((gap, {".srt": 0, ".ass": 1, ".ssa": 1, ".vtt": 2, ".idx": 3}.get(ext, 4), p))
+        scored.sort(key=lambda x: (x[0], x[1]))
+        return [(p, "") for _, _, p in scored]
 
     @staticmethod
     def _tidy(done: Path, days: int = 30):
@@ -422,13 +735,22 @@ class SubDrop:
     def waiting_count(self) -> int:
         um = self.folder() / UNMATCHED
         try:
-            return sum(1 for p in um.iterdir() if p.is_file() and p.suffix.lower() in SUB_EXT) if um.is_dir() else 0
+            if not um.is_dir():
+                return 0
+            n = 0
+            for p in um.iterdir():
+                if p.is_file() and p.suffix.lower() in SUB_EXT:
+                    n += 1
+                elif p.is_dir():
+                    n += sum(1 for f in self._subs_in(p) if f"{p.name}/{f.relative_to(p).as_posix()}" not in self.handled)
+            return n
         except OSError:
             return 0
 
     def waiting(self) -> list[dict]:
-        """Files in "Not matched", each with the movies it most likely belongs to. A file's language and suggestions
-        are worked out once and kept until the file or the movie list changes (the page asks every few seconds)."""
+        """Files in "Not matched", each with the movies it most likely belongs to. Only movies that still miss the
+        file's language are suggested. A file's language and suggestions are worked out once and kept until the
+        file or the movie list changes (the page asks every few seconds)."""
         um = self.folder() / UNMATCHED
         if not um.is_dir():
             return []
@@ -436,40 +758,93 @@ class SubDrop:
         cache = getattr(self, "_wait_cache", {})
         fresh = {}
         out = []
-        for p in sorted(um.iterdir(), key=lambda x: -x.stat().st_mtime)[:40]:
+        from .plexlib import has_lang
+        found = []
+        for p in sorted(um.iterdir(), key=lambda x: -x.stat().st_mtime):
             if p.is_file() and p.suffix.lower() in SUB_EXT:
+                try:
+                    if read_sub(p):
+                        found.append((p, p.name, None))
+                except OSError:
+                    pass
+            elif p.is_dir():                         # a folder: its subtitles that still need a movie, read in place
+                for f in self._subs_in(p):
+                    lbl = f"{p.name}/{f.relative_to(p).as_posix()}"
+                    if lbl not in self.handled:
+                        found.append((f, lbl, p))
+            if len(found) >= 40:
+                break
+        for p, lbl, top in found[:40]:
                 st = p.stat()
                 if movies is None:
                     movies = self.movies()
-                k = (p.name, st.st_mtime, st.st_size, len(movies))
+                k = (lbl, st.st_mtime, st.st_size, len(movies))
                 if k not in cache:
                     try:
-                        lang = detect_lang(p.name, p.read_bytes())
+                        origin = top.name if top else self.origin(p)
+                        lang, sure = sub_lang(p)
+                        if not sure:
+                            lang = lang_from_name(p.name) or lang_from_name(origin) or lang
+                        text_lang = lang if sure else ""
                     except OSError:
-                        lang = "en"
-                    cache[k] = {"file": p.name, "lang": lang, "suggest": self.candidates(p.name, movies, 5)}
+                        text_lang, lang, origin = "", "en", ""
+                    lacking = [m for m in movies if not has_lang([x for x in (m.get("langs") or "").split(",") if x], lang)]
+                    sug = self._match_in(p, top, lacking, 5) if top else self.match(p, lacking, 5)
+                    cache[k] = {"file": lbl, "lang": lang, "lang_sure": bool(text_lang), "origin": origin if not top else
+                                (top.name + ("/" + p.parent.relative_to(top).as_posix() if p.parent != top else "")), "suggest": sug}
                 fresh[k] = cache[k]
-                why = next((r.get("message", "") for r in self.recent if r.get("file") == p.name and not r.get("ok")), "")
+                why = next((r.get("message", "") for r in self.recent if r.get("file") == lbl and not r.get("ok")), "")
                 out.append({**cache[k], "why": why})
         self._wait_cache = fresh
         return out
 
+    def movies_lacking(self) -> list[dict]:
+        """Movies still missing at least one of your subtitle languages: the only ones worth offering in the picker."""
+        from .plexlib import has_lang
+        want = self.wanted_langs()
+        return [m for m in self.movies() if not want or any(not has_lang([x for x in (m.get("langs") or "").split(",") if x], l) for l in want)]
+
+    def _waiting_file(self, file: str) -> tuple[Path, Path | None]:
+        """A waiting file from the page: "1.srt" (loose) or "Folder/sub/1.srt" (inside a folder). Never outside."""
+        um = (self.folder() / UNMATCHED).resolve()
+        p = (um / file).resolve()
+        if um not in p.parents or not p.is_file():
+            raise ValueError("That file isn't waiting any more.")
+        top = um / Path(file).parts[0] if len(Path(file).parts) > 1 else None
+        return p, top
+
+    def _finish_folder(self, top: Path | None):
+        """All subtitles in a waiting folder dealt with: the whole folder goes to Done."""
+        if top and top.is_dir() and all(f"{top.name}/{f.relative_to(top).as_posix()}" in self.handled for f in self._subs_in(top)):
+            for f in self._subs_in(top):
+                self.handled.discard(f"{top.name}/{f.relative_to(top).as_posix()}")
+            self._mark("")
+            self.handled.discard("")
+            self._move(top, self.folder() / DONE)
+
     def assign(self, file: str, key: str, lang: str, force: bool = False) -> str:
         """The person picked the movie. The subtitle is still checked against it (timings, length);
-        force = they saw why it doesn't seem to fit and want it saved anyway."""
-        p = self.folder() / UNMATCHED / Path(file).name
-        if not p.is_file():
-            raise ValueError("That file isn't waiting any more.")
+        force = they saw why it doesn't seem to fit and want it saved anyway. A file in a folder stays in it."""
+        p, top = self._waiting_file(file)
         saved = self.place(p, key, lang, strict=not force)
-        self._move(p, self.folder() / DONE)
         mv = self.db.query("SELECT title, year FROM movie_subs WHERE rating_key=?", (key,))
-        self._note({"file": p.name, "ok": True, "lang": lang, "movie": mv[0]["title"] if mv else "",
-                    "message": f"Saved as {saved}"})
+        self._note({"file": file, "ok": True, "lang": lang, "movie": mv[0]["title"] if mv else "", "message": f"Saved as {saved}"})
+        if top:
+            self._mark(file)
+            self._finish_folder(top)
+        else:
+            self._to(p, self.folder() / DONE)
         return saved
 
     def discard(self, file: str):
-        p = self.folder() / UNMATCHED / Path(file).name
-        if p.is_file():
+        try:
+            p, top = self._waiting_file(file)
+        except ValueError:
+            return
+        if top:
+            self._mark(file)
+            self._finish_folder(top)
+        else:
             self._move(p, self.folder() / DONE)
 
     def add_upload(self, name: str, data: bytes):

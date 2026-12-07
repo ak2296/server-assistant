@@ -1105,7 +1105,7 @@ async def unseen_ignore(request: Request):
     return {"ok": True}
 
 
-SUB_EXT = {".srt", ".ass", ".ssa", ".vtt", ".sub"}
+SUB_EXT = {".srt", ".ass", ".ssa", ".vtt", ".sub", ".txt"}
 
 
 @app.post("/api/library/add-subtitle")
@@ -1120,10 +1120,19 @@ async def add_subtitle(key: str = Form(...), lang: str = Form(...), file: Upload
         raise HTTPException(400, "Choose a language.")
     ext = Path(file.filename or "").suffix.lower()
     if ext not in SUB_EXT:
-        raise HTTPException(400, "Choose a subtitle file (.srt, .ass, .vtt or .sub).")
+        raise HTTPException(400, "Choose a subtitle file (.srt, .ass, .vtt, .sub or a .txt with subtitles in it).")
     data = await file.read()
     if not data or len(data) > 5_000_000:
         raise HTTPException(400, "That file is empty or too big for a subtitle.")
+    if ext == ".txt" or (ext == ".sub" and b"\x00" not in data[:4000]):   # text subtitles in a .txt / MicroDVD .sub: saved as .srt
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td) / ("x" + ext)
+            tmp.write_bytes(data)
+            info = subdrop.read_sub(tmp, int(rows[0]["duration"] or 0))
+        if not info:
+            raise HTTPException(400, "No subtitles found in that file.")
+        data, ext = info["data"], info["ext"]
     video = Path(rows[0]["path"])
     if not video.parent.is_dir():
         raise HTTPException(400, f"The movie's folder isn't reachable from this PC: {video.parent}")
@@ -1144,7 +1153,7 @@ def subdrop_status(movies: int = 1):
     """The subtitle inbox: where it is, what waits for a movie to be picked, and what happened lately.
     movies=0: leave out the list of all movies (the page already has it)."""
     waiting = state.subdrop.waiting()
-    movies = [{"key": m["rating_key"], "title": m["title"], "year": m["year"] or ""} for m in state.subdrop.movies()] if waiting and movies else []
+    movies = [{"key": m["rating_key"], "title": m["title"], "year": m["year"] or ""} for m in state.subdrop.movies_lacking()] if waiting and movies else []
     movies.sort(key=lambda m: (m["title"] or "").lower())
     return {"folder": str(state.subdrop.folder()), "waiting": waiting, "movies": movies, "recent": state.subdrop.recent[:15]}
 

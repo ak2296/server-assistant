@@ -44,7 +44,7 @@ def lang_in_name(sub: Path, video_stem: str) -> str:
 
 def last_time_ms(text: str) -> int:
     best = 0
-    for h, m, s, ms in TIME.findall(text[-6000:]):
+    for h, m, s, ms in TIME.findall(text):   # the whole file: some end with a long block of credits or site notes
         best = max(best, ((int(h) * 60 + int(m)) * 60 + int(s)) * 1000 + int(ms.ljust(3, "0")))
     return best
 

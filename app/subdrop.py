@@ -111,14 +111,20 @@ def detect_lang(filename: str, data: bytes) -> str:
 
 
 def decode(data: bytes) -> str:
-    for enc in ("utf-8-sig", "utf-16"):
-        try:
-            t = data.decode(enc)
-            if enc == "utf-16" and not data[:2] in (b"\xff\xfe", b"\xfe\xff"):
-                continue
-            return t
-        except UnicodeDecodeError:
-            continue
+    """Text of a subtitle whatever it was saved as: UTF-8, UTF-16 (with or without its marker), or the old
+    Windows encodings (Persian/Arabic 1256, then Western)."""
+    if data[:3] == b"\xef\xbb\xbf":
+        return data[3:].decode("utf-8", errors="replace")
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return data.decode("utf-16", errors="replace")
+    head = data[:4000]
+    if head.count(b"\x00") > len(head) // 4:      # UTF-16 saved without its marker
+        odd = head[1::2].count(b"\x00")
+        return data.decode("utf-16-le" if odd > head[0::2].count(b"\x00") else "utf-16-be", errors="replace")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
     try:
         return data.decode("cp1256")           # old Persian/Arabic subtitles
     except UnicodeDecodeError:
@@ -220,10 +226,15 @@ def read_sub(f: Path, duration_ms: int = 0) -> dict | None:
     if ext == ".sub" and any(x.stem == f.stem and x.suffix.lower() == ".idx" for x in f.parent.iterdir()):
         return None                          # the picture half of an .idx pair: handled with its .idx
     text = decode(data)
-    if ext in (".txt", ".sub"):
+    if ext in (".srt", ".vtt", ".ass", ".ssa", ".smi") and last_time_ms(text):
+        return {"ext": ext, "data": data, "text": text, "end": last_time_ms(text), "lang": "", "pair": None, "note": ""}
+    if ext in (".txt", ".sub", ".srt", ".vtt"):      # what's inside decides, not the name
         if SRT_TIME.search(text):
             return {"ext": ".srt", "data": text.encode("utf-8"), "text": text, "end": last_time_ms(text), "lang": "", "pair": None,
-                    "note": f"was a {ext} file"}
+                    "note": f"was a {ext} file" if ext != ".srt" else ""}
+        if "Dialogue:" in text and "[Events]" in text:
+            return {"ext": ".ass", "data": text.encode("utf-8"), "text": text, "end": last_time_ms(text), "lang": "", "pair": None,
+                    "note": "an .ass subtitle inside"}
         srt, fps = microdvd_to_srt(text, duration_ms)
         note = f"converted from MicroDVD at {fps:g} fps"
         lines = [l.strip() for l in text.splitlines() if l.strip()][:80]
@@ -233,7 +244,9 @@ def read_sub(f: Path, duration_ms: int = 0) -> dict | None:
             srt, note = tmplayer_to_srt(text), "converted from TMPlayer"
         if srt:      # Plex can't read these formats: saved as .srt, which it can
             return {"ext": ".srt", "data": srt.encode("utf-8"), "text": srt, "end": last_time_ms(srt), "lang": "", "pair": None, "note": note}
-        return None
+        if ext in (".txt", ".sub"):
+            return None
+    # a subtitle type Plex reads whose timings couldn't be read: still offered, the length check then says why
     return {"ext": ext, "data": data, "text": text, "end": last_time_ms(text), "lang": "", "pair": None, "note": ""}
 
 
@@ -434,7 +447,8 @@ class SubDrop:
         text = decode(data)
         end = last_time_ms(text)
         if not end:
-            raise ValueError("This file has no subtitle timings in it, so it isn't a subtitle.")
+            raise ValueError("No subtitle timings could be read in this file (it may be damaged, empty, or a web page saved "
+                             "with a subtitle name).")
         if duration_ms < 600000:
             return data, ""                      # the movie's length isn't known: nothing to compare
         if duration_ms + 60000 < end <= duration_ms * 1.065:
@@ -514,9 +528,13 @@ class SubDrop:
         dest = folder / src.name
         i = 1
         while dest.exists():
-            dest = folder / f"{src.stem} ({i}){src.suffix}"
+            dest = folder / f"{src.stem} ({i}){src.suffix}" if src.is_file() else folder / f"{src.name} ({i})"
             i += 1
         shutil.move(str(src), str(dest))
+        try:
+            os.utime(dest)        # the 30 days in Done count from now, not from when the file was downloaded
+        except OSError:
+            pass
         return dest
 
     def _unpack(self, a: Path, inbox: Path):
@@ -671,6 +689,18 @@ class SubDrop:
         for p in [f for items in groups.values() for f, _ in items]:
             if p.exists():
                 self._to(p, inbox / (UNMATCHED if p in need else DONE))
+        # loose waiting files whose folder is known go back into a folder with that name, so you can see what they are
+        for p in list(um0.iterdir()) if um0.is_dir() else []:
+            if p.is_file() and p.suffix.lower() in SUB_EXT:
+                o = self.origin(p)
+                if o and f"retried:{p.name}" in self.handled:
+                    try:
+                        home = um0 / o
+                        home.mkdir(exist_ok=True)
+                        if not (home / p.name).exists():
+                            shutil.move(str(p), str(home / p.name))
+                    except OSError:
+                        pass
         # files that 1.5.44 took out of their folders and that waited for a movie: try once more, now that the
         # folder they came from is known again (found in Done by their content)
         um = inbox / UNMATCHED
@@ -753,20 +783,33 @@ class SubDrop:
         scored.sort(key=lambda x: (x[0], x[1]))
         return [(p, "") for _, _, p in scored]
 
-    @staticmethod
-    def _tidy(done: Path, days: int = 30):
+    def _tidy(self, done: Path, days: int = 30):
+        """Done keeps everything for 30 days from the day it was put there (recorded here; a file's own date says
+        when it was downloaded, which can be years ago)."""
         if not done.is_dir():
             return
-        cut = time.time() - days * 86400
+        path = self.data_dir / "subtitle_inbox_done.json"
+        try:
+            seen = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            seen = {}
+        now, cut, keep = time.time(), time.time() - days * 86400, {}
         for p in done.iterdir():
-            try:
-                if p.stat().st_mtime < cut:
+            at = seen.get(p.name, now)
+            if at < cut:
+                try:
                     if p.is_file():
                         p.unlink()
-                    elif p.is_dir():
+                    else:
                         shutil.rmtree(p, ignore_errors=True)
-            except OSError:
-                pass
+                    continue
+                except OSError:
+                    pass
+            keep[p.name] = at
+        try:
+            path.write_text(json.dumps(keep, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
 
     # ---------------------------------------------------------------- for the page
     def waiting_count(self) -> int:

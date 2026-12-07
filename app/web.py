@@ -137,6 +137,7 @@ class State:
         self.plex = plex.Plex(self.cfg)
         self.subscan.plex = self.plex
         self.subdrop.plex = self.plex
+        self.subdrop.content.plex = self.plex
         self.films.plex = self.plex
         self.subcheck.plex = self.plex
         self.unseen.plex = self.plex
@@ -290,6 +291,11 @@ def _subdrop_loop(st: State):
         try:
             st.subdrop.cfg = st.cfg
             st.subdrop.run()
+            st.subdrop.content.fill()          # a few films' character names from Plex each minute
+            n = st.subdrop.text_pass()
+            if n:
+                st.db.alert("subtitle", f"{n} subtitle{'s' if n > 1 else ''} placed from the inbox",
+                            "Recognised from the text inside the files.")
         except Exception:
             log.exception("Subtitle inbox crashed")
         st.kick_drop.wait(60)

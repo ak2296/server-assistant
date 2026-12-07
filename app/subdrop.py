@@ -17,6 +17,7 @@ import zipfile
 from pathlib import Path
 
 from . import sevenzip
+from .subcontent import ContentMatch
 
 log = logging.getLogger("subdrop")
 
@@ -309,6 +310,8 @@ class SubDrop:
             self.handled = set(json.loads(self.handled_path.read_text(encoding="utf-8")))
         except Exception:
             self.handled = set()
+        self.content = ContentMatch(db, plex, self.data_dir)    # which movie, read from the subtitle's own text
+        self._text_tried: dict[str, int] = {}
         self.origin_path = self.data_dir / "subtitle_inbox_origins.json"
         try:
             self.origins = json.loads(self.origin_path.read_text(encoding="utf-8"))
@@ -372,6 +375,22 @@ class SubDrop:
                 best = c2
         return best
 
+    def by_text(self, f: Path, movies: list[dict]) -> tuple[list[dict], bool]:
+        """When the names say nothing: the movie read from the subtitle's text (title in the credits, character
+        names, length)."""
+        try:
+            info = read_sub(f)
+        except OSError:
+            return [], False
+        return self.content.guess(info or {}, movies)
+
+    def _sure(self, f: Path, c: list[dict], movies: list[dict]) -> list[dict] | None:
+        """The movie to save f for without asking, from its name or else its text; None = ask."""
+        if self.confident(c):
+            return c
+        t, sure = self.by_text(f, movies)
+        return t if sure else None
+
     # ---------------------------------------------------------------- folders
     def folder(self) -> Path:
         f = str(self.cfg["subtitles"].get("drop_folder") or "").strip()
@@ -388,7 +407,7 @@ class SubDrop:
 
     # ---------------------------------------------------------------- matching
     def movies(self) -> list[dict]:
-        return [dict(r) for r in self.db.query("SELECT rating_key, title, year, path, langs FROM movie_subs") if r["path"]]
+        return [dict(r) for r in self.db.query("SELECT rating_key, title, year, path, langs, duration FROM movie_subs") if r["path"]]
 
     def _names(self, movies: list[dict]) -> list[tuple[dict, list[str], str]]:
         """Each movie's names to compare with (Plex title, file name, folder name), worked out once per movie list."""
@@ -674,8 +693,8 @@ class SubDrop:
                     self._to(p, inbox / DONE)        # a readme .txt or a lone picture .sub: not a subtitle
                     continue
                 lang = sub_lang(p)[0]
-                c = self.match(p, movies)
-                if self.confident(c):
+                c = self._sure(p, self.match(p, movies), movies)
+                if c:
                     groups.setdefault((c[0]["key"], lang), []).append((p, c[0]))
                     continue
                 self._to(p, inbox / UNMATCHED)
@@ -711,8 +730,8 @@ class SubDrop:
                 if not self.origin(p):
                     continue
                 try:
-                    c = self.match(p, movies)
-                    if self.confident(c):
+                    c = self._sure(p, self.match(p, movies), movies)
+                    if c:
                         retry.setdefault((c[0]["key"], sub_lang(p)[0]), []).append((p, c[0]))
                 except OSError:
                     pass
@@ -734,8 +753,8 @@ class SubDrop:
                 groups, lost = {}, []
                 for f in subs:
                     lang = sub_lang(f)[0]
-                    c = self._match_in(f, d, movies)
-                    if self.confident(c):
+                    c = self._sure(f, self._match_in(f, d, movies), movies)
+                    if c:
                         groups.setdefault((c[0]["key"], lang), []).append((f, c[0]))
                     else:
                         lost.append(f)
@@ -858,7 +877,7 @@ class SubDrop:
                 st = p.stat()
                 if movies is None:
                     movies = self.movies()
-                k = (lbl, st.st_mtime, st.st_size, len(movies))
+                k = (lbl, st.st_mtime, st.st_size, len(movies), self.content.known() // 100)
                 if k not in cache:
                     try:
                         origin = top.name if top else self.origin(p)
@@ -870,6 +889,10 @@ class SubDrop:
                         text_lang, lang, origin = "", "en", ""
                     lacking = [m for m in movies if not has_lang([x for x in (m.get("langs") or "").split(",") if x], lang)]
                     sug = self._match_in(p, top, lacking, 5) if top else self.match(p, lacking, 5)
+                    if not sug or sug[0]["score"] < 0.82:            # the name says little: what the text says first
+                        t = self.by_text(p, lacking)[0]
+                        seen = {x["key"] for x in t}
+                        sug = (t + [x for x in sug if x["key"] not in seen])[:5]
                     cache[k] = {"file": lbl, "lang": lang, "lang_sure": bool(text_lang), "origin": origin if not top else
                                 (top.name + ("/" + p.parent.relative_to(top).as_posix() if p.parent != top else "")), "suggest": sug}
                 fresh[k] = cache[k]
@@ -877,6 +900,53 @@ class SubDrop:
                 out.append({**cache[k], "why": why})
         self._wait_cache = fresh
         return out
+
+    def text_pass(self, limit: int = 20) -> int:
+        """In the background: files waiting in "Not matched" are read again as more character names arrive from
+        Plex. One that clearly belongs to a movie (and fits its length) is saved, as if you had picked it."""
+        um = self.folder() / UNMATCHED
+        if not um.is_dir():
+            return 0
+        known, movies, placed, tried = self.content.known(), None, 0, 0
+        items = []
+        for p in um.iterdir():
+            if p.is_file() and p.suffix.lower() in SUB_EXT:
+                items.append((p, p.name, None))
+            elif p.is_dir():
+                items += [(f, f"{p.name}/{f.relative_to(p).as_posix()}", p) for f in self._subs_in(p)]
+        for f, lbl, top in items:
+            if lbl in self.handled or not f.exists():
+                continue
+            last = self._text_tried.get(lbl)
+            if last is not None and known - last < 100:
+                continue                                 # nothing new to compare with since the last look
+            if tried >= limit:
+                break
+            tried += 1
+            self._text_tried[lbl] = known
+            movies = movies if movies is not None else self.movies()
+            c, sure = self.by_text(f, movies)
+            if not sure:
+                continue
+            lang = sub_lang(f)[0]
+            try:
+                saved = self.place(f, c[0]["key"], lang)
+                self._note({"file": lbl, "ok": True, "lang": lang, "movie": c[0]["title"], "year": c[0]["year"],
+                            "message": f"Saved as {saved} (recognised from the subtitle's text)"})
+                placed += 1
+            except ValueError as e:
+                if "already next to" not in str(e):
+                    continue                             # stays waiting for you
+                self._note({"file": lbl, "ok": False, "lang": lang, "movie": c[0]["title"], "message": str(e)})
+            except OSError as e:
+                log.info("Subtitle inbox: %s: %s", lbl, e)
+                continue
+            if top:
+                self._mark(lbl)
+                self._finish_folder(top)
+            else:
+                self._to(f, self.folder() / DONE)
+        return placed
 
     def movies_lacking(self) -> list[dict]:
         """Movies still missing at least one of your subtitle languages: the only ones worth offering in the picker."""

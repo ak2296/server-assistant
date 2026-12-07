@@ -596,14 +596,24 @@ class SubDrop:
             self._note({"file": a.name, "ok": False, "message": "No subtitle file found inside (or the archive is damaged or has a password)."})
 
     def _subs_in(self, d: Path) -> list[Path]:
+        """Subtitle files in a folder. Whether a file is a subtitle is read once and remembered until it changes
+        (the page and the background ask often; reading every file each time is too much for the server)."""
         out = []
+        known = self.__dict__.setdefault("_is_sub", {})
         for f in sorted(d.rglob("*")):
-            if f.is_file() and f.suffix.lower() in SUB_EXT and 0 < f.stat().st_size <= MAX_BYTES:
-                try:
-                    if read_sub(f):              # not a readme .txt, not the picture half of an .idx pair
-                        out.append(f)
-                except OSError:
-                    pass
+            try:
+                st = f.stat()
+                if not (f.is_file() and f.suffix.lower() in SUB_EXT and 0 < st.st_size <= MAX_BYTES):
+                    continue
+                k = (str(f), st.st_mtime, st.st_size)
+                if k not in known:
+                    if len(known) > 5000:
+                        known.clear()
+                    known[k] = bool(read_sub(f))     # not a readme .txt, not the picture half of an .idx pair
+                if known[k]:
+                    out.append(f)
+            except OSError:
+                pass
         return out
 
     def _match_in(self, f: Path, top: Path, movies: list[dict], n: int = 3) -> list[dict]:
@@ -831,7 +841,15 @@ class SubDrop:
             pass
 
     # ---------------------------------------------------------------- for the page
-    def waiting_count(self) -> int:
+    def waiting_count(self, fresh: bool = False) -> int:
+        """How many files wait for you. The page asks every few seconds: it gets the number counted by the
+        background job (once a minute, and after each pick or remove)."""
+        if not fresh:
+            return getattr(self, "_wait_n", 0) or 0     # never counted inside a page request
+        self._wait_n = self._count_waiting()
+        return self._wait_n
+
+    def _count_waiting(self) -> int:
         um = self.folder() / UNMATCHED
         try:
             if not um.is_dir():
@@ -984,6 +1002,7 @@ class SubDrop:
             self._finish_folder(top)
         else:
             self._to(p, self.folder() / DONE)
+        self._wait_n = max(0, (getattr(self, "_wait_n", 0) or 1) - 1)
         return saved
 
     def discard(self, file: str):
@@ -996,6 +1015,7 @@ class SubDrop:
             self._finish_folder(top)
         else:
             self._move(p, self.folder() / DONE)
+        self._wait_n = max(0, (getattr(self, "_wait_n", 0) or 1) - 1)
 
     def add_upload(self, name: str, data: bytes):
         inbox = self._ensure()

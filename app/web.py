@@ -296,6 +296,7 @@ def _subdrop_loop(st: State):
             if n:
                 st.db.alert("subtitle", f"{n} subtitle{'s' if n > 1 else ''} placed from the inbox",
                             "Recognised from the text inside the files.")
+            st.subdrop.waiting_count(fresh=True)
         except Exception:
             log.exception("Subtitle inbox crashed")
         st.kick_drop.wait(60)

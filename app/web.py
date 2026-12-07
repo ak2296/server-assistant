@@ -747,15 +747,58 @@ def status():
     }
 
 
-_ARTIST_KEYS = {"at": 0.0, "keys": {}, "server": ""}
+_ARTIST_KEYS = {"at": 0.0, "keys": {}, "server": "", "byfolder": {}}
 
 
 def _unmatched_plex() -> dict:
-    """For each not-matched artist folder: its item in Plex (if Plex has it under that name), and the server id."""
+    """For each not-matched artist folder: its item in Plex, and the server id. Found by name first; when Plex calls
+    the artist something else than the folder ("Shajarian (Live)" → "Mohammad-Reza Shajarian"), by the folder
+    itself: Plex's folder view leads from the folder to a track, and the track to its artist. Those lookups run
+    in the background, a few calls per folder, and are remembered for a day."""
     k = _plex_artist_keys()
-    rows = state.db.query("SELECT folder FROM artists WHERE mbid=''")
-    return {"server": k["server"], "keys": {r["folder"]: k["keys"][library.normalize(r["folder"])]
-                                           for r in rows if library.normalize(r["folder"]) in k["keys"]}}
+    rows = [r["folder"] for r in state.db.query("SELECT folder FROM artists WHERE mbid=''")]
+    out, missing = {}, []
+    for f in rows:
+        key = k["keys"].get(library.normalize(f)) or k["byfolder"].get(f, ("", 0))[0]
+        if key:
+            out[f] = key
+        elif time.time() - k["byfolder"].get(f, ("", 0))[1] > 86400:
+            missing.append(f)
+    if missing and not k.get("folder_loading") and state.plex.configured:
+        k["folder_loading"] = True
+        threading.Thread(target=_plex_keys_by_folder, args=(missing[:60],), daemon=True).start()
+    return {"server": k["server"], "keys": out}
+
+
+def _plex_keys_by_folder(folders: list[str]):
+    try:
+        roots = {}
+        for d in state.plex.get("/library/sections").get("Directory", []):
+            if d.get("type") == "artist" and not state.plex._left_out(d):
+                mc = state.plex.get(f"/library/sections/{d['key']}/folder")
+                for x in (mc.get("Metadata") or []) + (mc.get("Directory") or []):   # folders come under either name
+                    roots.setdefault((x.get("title") or "").lower(), x.get("key", ""))
+        for f in folders:
+            key, path = "", roots.get(f.lower(), "")
+            for _ in range(4):                    # artist folder → album folder → track
+                if not path:
+                    break
+                mc = state.plex.get(path)
+                items = (mc.get("Metadata") or []) + (mc.get("Directory") or [])
+                track = next((i for i in items if i.get("type") == "track"), None)
+                if track:
+                    key = str(track.get("grandparentRatingKey") or "")
+                    break
+                album = next((i for i in items if i.get("type") == "album"), None)
+                if album:
+                    key = str(album.get("parentRatingKey") or "")
+                    break
+                path = next((i.get("key", "") for i in items if "folder" in (i.get("key") or "")), "")
+            _ARTIST_KEYS["byfolder"][f] = (key, time.time())
+    except Exception as e:
+        log.info("Finding artists in Plex by folder failed: %s", e)
+    finally:
+        _ARTIST_KEYS["folder_loading"] = False
 
 
 def _plex_artist_keys() -> dict:

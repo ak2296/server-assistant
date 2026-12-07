@@ -937,9 +937,11 @@ async def artist_find(folder: str, q: str = ""):
                 rels = []
             titles = [r["title"] for r in rels]
             hits = sum(1 for t in set(titles) if library.is_owned(t, owned))
-            recent = [r["title"] for r in sorted(rels, key=lambda r: r["date"], reverse=True)[:3]]
+            newest = sorted(rels, key=lambda r: r["date"], reverse=True)
+            recent = [r["title"] for r in newest[:3]]
             out.append({"source": src, "label": label, "id": a["id"], "name": a["name"], "note": a.get("note", ""), "url": a.get("url", ""),
-                        "owned": hits, "count": len(set(titles)), "recent": recent})
+                        "owned": hits, "count": len(set(titles)), "recent": recent, "picture": a.get("picture", ""),
+                        "covers": [r["cover"] for r in newest if r.get("cover")][:3]})
         return out
 
     def run_all():
@@ -958,7 +960,8 @@ async def artist_find(folder: str, q: str = ""):
                 if futs[f] == "musicbrainz":
                     r = [{"source": "musicbrainz", "label": "MusicBrainz", "id": x["mbid"], "name": x["name"],
                           "note": " · ".join(v for v in (x.get("note"), x.get("type"), x.get("country"), f"since {x['begin']}" if x.get("begin") else "") if v),
-                          "url": f"https://musicbrainz.org/artist/{x['mbid']}", "owned": x["owned"], "count": 0, "recent": x["recent"]} for x in r]
+                          "url": f"https://musicbrainz.org/artist/{x['mbid']}", "owned": x["owned"], "count": 0, "recent": x["recent"],
+                          "picture": "", "covers": x.get("covers", [])} for x in r]
                 res += r
         res.sort(key=lambda r: (-r["owned"], library.normalize(r["name"]) != target))
         return res

@@ -137,7 +137,7 @@ def itunes(name: str, known: set[str] | None = None, strict: bool = False) -> li
 def deezer_search(name: str) -> list[dict]:
     data = _get("https://api.deezer.com/search/artist", {"q": name, "limit": 8})
     return [{"id": str(a["id"]), "name": a.get("name", ""), "note": f"{a.get('nb_fan', 0):,} fans on Deezer".replace(",", " "),
-             "url": a.get("link", ""), "fans": a.get("nb_fan", 0)} for a in data.get("data", [])]
+             "url": a.get("link", ""), "fans": a.get("nb_fan", 0), "picture": a.get("picture_medium") or ""} for a in data.get("data", [])]
 
 
 def deezer_albums(aid: str) -> list[dict]:
@@ -202,7 +202,8 @@ def discogs_search(name: str) -> list[dict]:
         return []           # Discogs only allows searching with a token
     data = _discogs("/database/search", {"q": name, "type": "artist", "per_page": 8})
     return [{"id": str(a["id"]), "name": re.sub(r"\s\(\d+\)$", "", a.get("title", "")), "note": "Discogs",
-             "url": "https://www.discogs.com" + (a.get("uri") or f"/artist/{a['id']}"), "fans": 0} for a in data.get("results", [])]
+             "url": "https://www.discogs.com" + (a.get("uri") or f"/artist/{a['id']}"), "fans": 0,
+             "picture": "" if "spacer.gif" in (a.get("thumb") or "") else (a.get("thumb") or "")} for a in data.get("results", [])]
 
 
 def discogs_albums(aid: str) -> list[dict]:
@@ -229,7 +230,8 @@ def audiodb_search(name: str) -> list[dict]:
     data = _audiodb("search.php", {"s": name})
     return [{"id": str(a["idArtist"]), "name": a.get("strArtist", ""),
              "note": " · ".join(x for x in (a.get("strCountry") or "", f"since {a['intFormedYear']}" if a.get("intFormedYear") else "") if x),
-             "url": f"https://www.theaudiodb.com/artist/{a['idArtist']}", "fans": 0} for a in (data.get("artists") or [])]
+             "url": f"https://www.theaudiodb.com/artist/{a['idArtist']}", "fans": 0,
+             "picture": (a.get("strArtistThumb") + "/preview") if a.get("strArtistThumb") else ""} for a in (data.get("artists") or [])]
 
 
 def audiodb_albums(aid: str) -> list[dict]:

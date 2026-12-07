@@ -53,8 +53,9 @@ def _overlap(mbid: str, owned: set[str]) -> tuple[int, list[str]]:
     """How many of the albums you own this MusicBrainz artist has made (+ a few of its titles, for display)."""
     groups = release_groups(mbid)
     hits = sum(1 for g in groups if library.is_owned(g["title"], owned))
-    recent = [g["title"] for g in sorted(groups, key=lambda g: g.get("first-release-date") or "", reverse=True)[:4]]
-    return hits, recent
+    newest = sorted(groups, key=lambda g: g.get("first-release-date") or "", reverse=True)[:4]
+    _overlap.covers = [f"https://coverartarchive.org/release-group/{g['id']}/front-250" for g in newest[:3]]
+    return hits, [g["title"] for g in newest]
 
 
 def lookup_artist(name: str, owned: set[str] | None = None) -> tuple[str, str]:
@@ -88,11 +89,12 @@ def artist_candidates(name: str, owned: set[str], query: str = "") -> list[dict]
     for a in (_loose_candidates(query)[:6] if query else _exact_candidates(name)[:5]) or []:
         try:
             hits, recent = _overlap(a["id"], owned)
+            covers = list(getattr(_overlap, "covers", []))
         except Exception:
-            hits, recent = 0, []
+            hits, recent, covers = 0, [], []
         life = a.get("life-span") or {}
         out.append({"mbid": a["id"], "name": a.get("name", ""), "note": a.get("disambiguation", ""), "country": a.get("country") or a.get("area", {}).get("name", ""),
-                    "type": a.get("type", ""), "begin": (life.get("begin") or "")[:4], "owned": hits, "recent": recent})
+                    "type": a.get("type", ""), "begin": (life.get("begin") or "")[:4], "owned": hits, "recent": recent, "covers": covers})
     out.sort(key=lambda c: -c["owned"])
     return out
 

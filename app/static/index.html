@@ -551,7 +551,9 @@ async function pickArtist(folder, q = "") {
     const c = await api("/api/artist/find?folder=" + encodeURIComponent(folder) + (q ? "&q=" + encodeURIComponent(q) : ""));
     const body = document.getElementById("adBody"); if (!body) return;
     window._finds = c;
+    const img = (u, round) => `<img alt="" loading="lazy" src="${esc(u)}" style="width:56px;height:56px;object-fit:cover;border-radius:${round ? "50%" : "6px"};background:var(--card2);flex-shrink:0" onerror="this.remove()">`;
     body.innerHTML = (c.length ? c.map((x, i) => `<div class="card" style="margin:8px 0;padding:10px">
+        ${x.picture || (x.covers && x.covers.length) ? `<div class="row" style="gap:6px;margin-bottom:8px">${x.picture ? img(x.picture, true) : ""}${(x.covers || []).map(u => img(u, false)).join("")}</div>` : ""}
         <div class="title" style="font-size:14px">${esc(x.name)} <span class="pill">${esc(x.label)}</span></div>
         ${x.note ? `<div class="meta">${esc(x.note)}</div>` : ""}
         <div class="meta">${x.owned ? `<span class="ok">Has ${x.owned} of your albums.</span>` : "None of your albums are theirs."}${x.recent.length ? " Latest: " + x.recent.map(esc).join(", ") + "." : ""}</div>

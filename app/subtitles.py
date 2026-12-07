@@ -147,6 +147,66 @@ def find_one(movie: subsources.Movie, lang: str, sources: list, blocked: dict, t
     return None, notes
 
 
+MAX_PER_LANGUAGE = 3   # different subtitles that fit the movie, per language (Movie.fa.srt, Movie.2.fa.srt, Movie.3.fa.srt)
+
+
+def find_many(movie: subsources.Movie, lang: str, sources: list, blocked: dict, duration_ms: int, limit: int):
+    """Up to `limit` different subtitles that fit the movie's length, best first, from every source.
+    Returns ([(bytes, ext, source, release, note)], notes). Without the movie's length only one is taken,
+    since extra ones couldn't be checked."""
+    from . import subdrop
+    notes, found, prints = [], [], set()
+    if duration_ms < 600000:
+        limit = 1
+    for src in sources:
+        if len(found) >= limit:
+            break
+        if src.name in blocked:
+            notes.append(f"{src.name}: {blocked[src.name]}")
+            continue
+        try:
+            cands = src.search(movie, lang)
+        except subsources.Blocked as e:
+            blocked[src.name] = str(e)
+            notes.append(f"{src.name}: {e}")
+            continue
+        except Exception as e:
+            notes.append(f"{src.name}: error {str(e)[:120]}")
+            continue
+        if not cands:
+            notes.append(f"{src.name}: nothing")
+            continue
+        for c in sorted(cands, key=lambda c: -c.score)[:5]:
+            if len(found) >= limit:
+                break
+            try:
+                data = src.download(c)
+            except subsources.Blocked as e:
+                blocked[src.name] = str(e)
+                notes.append(f"{src.name}: {e}")
+                break
+            except Exception as e:
+                notes.append(f"{src.name}: download failed {str(e)[:100]}")
+                continue
+            got = subsources.extract_subtitle(data, movie)
+            if not got:
+                notes.append(f"{src.name}: file wasn't a subtitle (maybe RAR or a web page)")
+                continue
+            body, ext = got
+            text = subdrop.decode(body) if ext in subdrop.TEXT_EXT else None
+            fp = subdrop.fingerprint(body, text)
+            if fp in prints:
+                continue                         # the same subtitle again (sites share files)
+            try:
+                body, fit_note = subdrop.SubDrop.fits(body, ext, duration_ms, strict=True)
+            except ValueError as e:
+                notes.append(f"{src.name}: {c.name[:60]}: {str(e).split(':')[0]}")
+                continue
+            prints.add(fp)
+            found.append((body, ext, src.name, c.name, fit_note))
+    return found, notes
+
+
 def run(db: DB, cfg: dict, sources_conf: list[dict], plex=None, only: list[Path] | None = None, info: dict | None = None) -> int:
     """only: just these video files (a movie Plex has just added), with info = {lower-case path: title/year/imdb} from Plex."""
     s = cfg["subtitles"]
@@ -186,8 +246,11 @@ def run(db: DB, cfg: dict, sources_conf: list[dict], plex=None, only: list[Path]
         if len(blocked) == len(sources):
             break
         movie = make_movie(video, index)
-        result, notes = find_one(movie, lang, sources, blocked)
-        if not result:
+        dur = db.query("SELECT COALESCE(duration, 0) d FROM movie_subs WHERE lower(replace(path, '\\', '/')) = ?",
+                       (str(video).replace("\\", "/").lower(),))
+        results, notes = find_many(movie, lang, sources, blocked, dur[0]["d"] if dur else 0,
+                                   min(MAX_PER_LANGUAGE, max(1, int(s["max_downloads_per_run"]) - got)))
+        if not results:
             if key and translated < MAX_TRANSLATE and not quota_note:   # none to be found: translate one that's there
                 try:
                     got_t = translate.translate_for(video, lang, key)
@@ -204,10 +267,16 @@ def run(db: DB, cfg: dict, sources_conf: list[dict], plex=None, only: list[Path]
                 notes.append(quota_note)
             db.log_subtitle(video, lang, "not_found", "; ".join(notes)[:300])
             continue
-        data, ext, src_name, release = result
-        dest = video.with_name(f"{video.stem}.{lang}{ext}")
-        dest.write_bytes(to_utf8(data, dest))
-        db.log_subtitle(video, lang, "downloaded", f"from {src_name}" + (f" ({release[:80]})" if release else ""))
-        got += 1
-        log.info("Subtitle %s from %s -> %s", lang, src_name, dest.name)
+        saved = []
+        for data, ext, src_name, release, fit_note in results:
+            dest = video.with_name(f"{video.stem}.{lang}{ext}")
+            n = 2
+            while dest.exists():
+                dest = video.with_name(f"{video.stem}.{n}.{lang}{ext}")
+                n += 1
+            dest.write_bytes(to_utf8(data, dest))
+            saved.append(f"{dest.name} from {src_name}" + (f" ({release[:60]})" if release else "") + (f", {fit_note}" if fit_note else ""))
+            got += 1
+            log.info("Subtitle %s from %s -> %s", lang, src_name, dest.name)
+        db.log_subtitle(video, lang, "downloaded", "; ".join(saved)[:300])
     return got

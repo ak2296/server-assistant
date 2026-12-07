@@ -20,10 +20,80 @@ function Find-Browser {
   foreach ($p in $c) { if ($p -and (Test-Path $p)) { return $p } }
   return $null
 }
+# Windows shows (and pins) a window by its "app id". The dashboard runs in an Edge/Chrome window, so without help
+# Windows thinks it is Edge: pinning it to Start or the taskbar pinned Edge with Edge's icon. This gives the window and
+# our shortcuts one shared id, our icon and our start command, so a pin starts Server Assistant with its own icon.
+$appId = "ServerAssistant.Viewer"
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$icon = Join-Path $here "favicon.ico"
+$relaunch = "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$($MyInvocation.MyCommand.Path)`""
+Add-Type -ErrorAction SilentlyContinue -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class SAAppId {
+  [StructLayout(LayoutKind.Sequential, Pack = 4)] public struct PROPERTYKEY { public Guid fmtid; public uint pid; }
+  [StructLayout(LayoutKind.Explicit)] public struct PROPVARIANT { [FieldOffset(0)] public ushort vt; [FieldOffset(8)] public IntPtr p; }
+  [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IPropertyStore {
+    int GetCount(out uint c); int GetAt(uint i, out PROPERTYKEY k); int GetValue(ref PROPERTYKEY k, out PROPVARIANT v);
+    int SetValue(ref PROPERTYKEY k, ref PROPVARIANT v); int Commit();
+  }
+  [DllImport("shell32.dll")] static extern int SHGetPropertyStoreForWindow(IntPtr hwnd, ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out IPropertyStore ps);
+  [DllImport("ole32.dll")] static extern int PropVariantClear(ref PROPVARIANT pv);
+  static readonly Guid FMT = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3");
+  static void Set(IPropertyStore ps, uint pid, string value) {
+    var k = new PROPERTYKEY { fmtid = FMT, pid = pid };
+    var v = new PROPVARIANT { vt = 31, p = Marshal.StringToCoTaskMemUni(value) };   // VT_LPWSTR
+    ps.SetValue(ref k, ref v);
+    PropVariantClear(ref v);
+  }
+  public static bool ForWindow(IntPtr hwnd, string id, string relaunch, string name, string icon) {
+    var iid = new Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99");
+    IPropertyStore ps;
+    if (SHGetPropertyStoreForWindow(hwnd, ref iid, out ps) != 0 || ps == null) return false;
+    Set(ps, 2, relaunch);    // RelaunchCommand
+    Set(ps, 3, icon);        // RelaunchIconResource
+    Set(ps, 4, name);        // RelaunchDisplayNameResource
+    Set(ps, 5, id);          // ID
+    Marshal.ReleaseComObject(ps);
+    return true;
+  }
+  [ComImport, Guid("00021401-0000-0000-C000-000000000046")] class ShellLink {}
+  [ComImport, Guid("0000010b-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IPersistFile { void GetClassID(out Guid c); [PreserveSig] int IsDirty(); void Load([MarshalAs(UnmanagedType.LPWStr)] string f, uint m);
+    void Save([MarshalAs(UnmanagedType.LPWStr)] string f, bool r); void SaveCompleted([MarshalAs(UnmanagedType.LPWStr)] string f); }
+  public static bool ForShortcut(string lnk, string id) {
+    var link = new ShellLink();
+    ((IPersistFile)link).Load(lnk, 2);
+    var ps = (IPropertyStore)link;
+    Set(ps, 5, id);
+    ps.Commit();
+    ((IPersistFile)link).Save(lnk, true);
+    Marshal.ReleaseComObject(link);
+    return true;
+  }
+}
+"@
+# our shortcuts carry the same id (done each start, so shortcuts made by older installs get it too)
+foreach ($folder in @([Environment]::GetFolderPath("Programs"), [Environment]::GetFolderPath("Desktop"))) {
+  $lnk = Join-Path $folder "Server Assistant.lnk"
+  if (Test-Path $lnk) { try { [void][SAAppId]::ForShortcut($lnk, $appId) } catch {} }
+}
+function Mark-Window($proc) {
+  for ($i = 0; $i -lt 40; $i++) {           # the window takes a moment to appear
+    Start-Sleep -Milliseconds 250
+    $win = Get-Process -Name msedge, chrome -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like "Server Assistant*" } | Select-Object -First 1
+    if ($win) { try { [void][SAAppId]::ForWindow($win.MainWindowHandle, $appId, $relaunch, "Server Assistant", $icon) } catch {}; return }
+  }
+}
 # Opens the dashboard in its own window (no tabs, no address bar), like a normal app.
 function Open-App($url) {
   $b = Find-Browser
-  if ($b) { return (Start-Process $b -PassThru -ArgumentList "--app=$url", "--user-data-dir=`"$data\window`"", "--window-size=1280,860") }
+  if ($b) {
+    $p = Start-Process $b -PassThru -ArgumentList "--app=$url", "--user-data-dir=`"$data\window`"", "--window-size=1280,860"
+    Mark-Window $p
+    return $p
+  }
   Start-Process $url; return $null
 }
 try { [System.Net.WebRequest]::DefaultWebProxy = $null } catch {}  # a system proxy must never sit between this PC and a server on the home network

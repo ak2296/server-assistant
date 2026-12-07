@@ -237,6 +237,33 @@ def read_sub(f: Path, duration_ms: int = 0) -> dict | None:
     return {"ext": ext, "data": data, "text": text, "end": last_time_ms(text), "lang": "", "pair": None, "note": ""}
 
 
+LANG_ALIASES = {"fa": ("fa", "fas", "per", "persian", "farsi"), "en": ("en", "eng", "english"), "sv": ("sv", "swe"), "de": ("de", "ger", "deu"),
+                "fr": ("fr", "fre", "fra"), "es": ("es", "spa"), "ar": ("ar", "ara")}
+
+
+def glob_escape(name: str) -> str:
+    return re.sub(r"([\[\]*?])", r"[\1]", name)
+
+
+def fingerprint(data: bytes, text: str | None) -> str:
+    """Two subtitles are "the same" when their text is the same, whatever the encoding, line endings or spacing."""
+    import hashlib
+    if text is None:
+        return hashlib.sha1(data).hexdigest()
+    words = []
+    for line in text.splitlines():           # only what is said: no numbers, timings, styles or tags
+        line = line.strip()
+        if not line or line.isdigit() or SRT_TIME.search(line) or line.startswith(("WEBVTT", "[", "Style:", "Format:", ";")):
+            continue
+        if line.startswith("Dialogue:"):
+            line = line.split(",", 9)[-1]
+        elif ":" in line.split(" ")[0] and not line.startswith("Dialogue"):
+            if re.match(r"^[A-Za-z]+:", line):   # other ASS header lines
+                continue
+        words.append(re.sub(r"\{[^}]*\}|<[^>]*>|\\N", " ", line))
+    return hashlib.sha1(re.sub(r"\W+", "", " ".join(words)).lower().encode("utf-8")).hexdigest()
+
+
 def sub_lang(f: Path, info: dict | None = None) -> tuple[str, bool]:
     """(language, read from the content?) for any subtitle file, picture ones included (their .idx names it)."""
     try:
@@ -436,9 +463,23 @@ class SubDrop:
         if not info:
             raise ValueError("This isn't a subtitle file (or it's a picture .sub without its .idx).")
         ext = info["ext"]
+        # the same subtitle is never added twice; a different one is added next to it (Movie.2.fa.srt, Movie.3.fa.srt)
+        mine = fingerprint(info["data"], info["text"])
+        codes = LANG_ALIASES.get(lang, (lang,))
+        for other in video.parent.glob(glob_escape(video.stem) + ".*"):
+            parts = other.name[len(video.stem):].lower().split(".")
+            if other.suffix.lower() in SUB_EXT and any(c in parts for c in codes):
+                try:
+                    oi = read_sub(other)
+                except OSError:
+                    oi = None
+                if oi and fingerprint(oi["data"], oi["text"]) == mine:
+                    raise ValueError(f"The same {LANG_NAMES.get(lang, lang)} subtitle is already next to {video.name}; not needed.")
         dest = video.with_name(f"{video.stem}.{lang}{ext}")
-        if dest.exists():
-            raise ValueError(f"{video.name} already has a {LANG_NAMES.get(lang, lang)} subtitle; it was not replaced.")
+        n = 2
+        while dest.exists() or (ext == ".idx" and dest.with_suffix(".sub").exists()):
+            dest = video.with_name(f"{video.stem}.{n}.{lang}{ext}")
+            n += 1
         if ext == ".idx":                        # picture subtitles: the .idx and its .sub go together, can't be retimed
             if strict and info["end"] and dur > 600000 and (info["end"] > dur * 1.065 or info["end"] < dur * 0.6):
                 from .subcheck import fmt
@@ -545,35 +586,31 @@ class SubDrop:
     def _handle(self, groups: dict, rows: dict, label) -> tuple[int, list]:
         """Each movie + language once: the movie already has it → not needed; otherwise the file that fits the
         movie best is saved, the others are left. Returns (saved, files that need you)."""
-        from .plexlib import has_lang
         placed, need = 0, []
         for (key, lang), items in groups.items():
             mv = rows.get(key) or {}
             c = items[0][1]
-            if has_lang([x for x in (mv.get("langs") or "").split(",") if x], lang):
-                for f, _ in items:
-                    self._mark(label(f))
-                    self._note({"file": label(f), "ok": False, "lang": lang, "movie": c["title"],
-                                "message": f"{c['title']} already has a {LANG_NAMES.get(lang, lang)} subtitle; not needed."})
-                continue
-            done_one = False
+            saved_any = False
             for f, _ in self._rank([f for f, _ in items], int(mv.get("duration") or 0)):
-                if done_one:
-                    self._mark(label(f))
-                    self._note({"file": label(f), "ok": False, "lang": lang, "movie": c["title"],
-                                "message": f"Not used: another file for {c['title']} fits the movie better."})
-                    continue
                 try:
-                    saved = self.place(f, key, lang)
+                    saved = self.place(f, key, lang)      # every subtitle that fits and isn't a copy is kept
                     self._mark(label(f))
                     self._note({"file": label(f), "ok": True, "lang": lang, "movie": c["title"], "year": c["year"],
-                                "message": f"Saved as {saved}" + (f" (the best of {len(items)} files for this movie)" if len(items) > 1 else "")})
+                                "message": f"Saved as {saved}"})
                     placed += 1
-                    done_one = True
+                    saved_any = True
                 except ValueError as e:
-                    misfit = str(e).startswith("Doesn't fit")
+                    msg = str(e)
+                    misfit = msg.startswith("Doesn't fit")
+                    if misfit and saved_any:              # another file for this movie fitted: this one is for another version
+                        self._mark(label(f))
+                        self._note({"file": label(f), "ok": False, "lang": lang, "movie": c["title"],
+                                    "message": msg + " Another file for this movie fitted and was saved."})
+                        continue
+                    if not misfit:
+                        self._mark(label(f))              # a copy of one already there, or can't be saved
                     self._note({"file": label(f), "ok": False, "lang": lang, "movie": c["title"],
-                                "message": str(e) + (" Pick the right movie below, or discard it." if misfit else "")})
+                                "message": msg + (" Pick the right movie below, or discard it." if misfit else "")})
                     if misfit:
                         need.append(f)
                 except OSError as e:

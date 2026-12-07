@@ -808,7 +808,7 @@ function dropCard(d) {
       </div></div>`).join("");
   const recent = d.recent.slice(0, 6).map(r => `<div class="meta" style="margin-top:4px"><span class="${r.ok ? "ok" : "fail"}">${r.ok ? "✓" : "✗"}</span> ${esc(r.file)}${r.movie ? " → " + esc(r.movie) : ""} · ${esc(r.message)}</div>`).join("");
   return `<div id="dropBox"><h2>Subtitle inbox</h2><div class="card">
-      <div class="hint" style="margin:0 0 8px">Drop subtitle files with any name into <b>${esc(d.folder)}</b> on the server, or add them here: single files, whole folders or .zip / .rar files, read where they are. The app reads each subtitle's language, finds the movie, picks the file that fits it best and saves it next to the movie under the name Plex expects. Formats Plex can't read (.txt, MicroDVD, MPL2, TMPlayer) are turned into .srt; picture subtitles (.idx + .sub) are kept as a pair.</div>
+      <div class="hint" style="margin:0 0 8px">Drop subtitle files with any name into <b>${esc(d.folder)}</b> on the server, or add them here: single files, whole folders or .zip / .rar files, read where they are. The app reads each subtitle's language, finds the movie, saves every file that fits it (a second translation becomes Movie.2.fa.srt; exact copies are skipped) next to the movie under the name Plex expects. Formats Plex can't read (.txt, MicroDVD, MPL2, TMPlayer) are turned into .srt; picture subtitles (.idx + .sub) are kept as a pair.</div>
       <div class="actions" style="margin:0"><button class="small primary" type="button" onclick="dropUpload()">Add subtitle files</button></div>
       ${waiting ? `<div class="hint" style="margin-top:10px"><b>Pick the movie</b> for these:</div>${waiting}` : ""}${movieList}
       ${recent}</div></div>`;
